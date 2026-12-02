@@ -4735,6 +4735,7 @@
                   <td>
                     ${reportActionButton(s)}
                     <button class="small secondary" onclick="openHistoryForShift('${s.id}')">Lịch sử</button>
+                    ${isAdmin() ? `<button class="small red" onclick="deleteReportedShift('${s.id}')">Xóa</button>` : ""}
                   </td>
                 </tr>
               `;
@@ -5106,8 +5107,8 @@
       renderContent();
       toast("Đã lưu đăng ký ca live");
     }
-    function deleteShift(shiftId){
-      if(!confirm("Xóa ca live này?")) return;
+    function deleteShift(shiftId, message="Xóa ca live này?"){
+      if(!confirm(message)) return;
       const s = db.shifts.find(x=>x.id===shiftId);
       if(!canManageShift(s)) return toast("Bạn không có quyền xóa ca này");
       recordDatabaseEvent({
@@ -5124,6 +5125,16 @@
       saveDB({immediate:true});
       renderContent();
       toast("Đã xóa ca live");
+    }
+
+    // Admin xóa ca đã có báo cáo ngay trong bảng Báo cáo sau live (ca bị loại khỏi mọi tổng giờ, GMV, KPI).
+    function deleteReportedShift(shiftId){
+      if(!isAdmin()) return toast("Chỉ Admin được xóa báo cáo");
+      const s = db.shifts.find(x=>x.id===shiftId);
+      if(!s) return toast("Không tìm thấy ca live");
+      deleteShift(shiftId, `Xóa ca ${shiftLabel(s)} cùng báo cáo của ca?
+
+Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo cáo. Bản trước khi xóa vẫn ghi trong nhật ký hoạt động. Không hoàn tác được từ giao diện.`);
     }
 
     async function openCheckinModal(shiftId, role){
