@@ -4407,16 +4407,21 @@
     }
 
     function renderReports(){
-      const shifts = monthShifts();
+      // Nhân viên chỉ xem ca mình tham gia (host hoặc trợ live); Admin/Lead Live xem theo kênh được phân quyền.
+      const personal = isEmployee();
+      const shifts = monthShifts().filter(s=>!personal || isParticipant(s));
       if(!shifts.length){
-        document.getElementById("reportWrap").innerHTML = `<div class="empty">${monthLabel(activeViewMonth())} chưa có ca live theo kênh bán đang chọn.</div>`;
+        document.getElementById("reportWrap").innerHTML = `<div class="empty">${personal ? `${monthLabel(activeViewMonth())} bạn chưa có ca live nào theo kênh bán đang chọn.` : `${monthLabel(activeViewMonth())} chưa có ca live theo kênh bán đang chọn.`}</div>`;
         return;
       }
 
       const reportedShifts = shifts.filter(s=>s.report || s.shopeeMetrics);
-      const totalHostMs = shifts.reduce((sum,s)=>sum + reportHostMs(s),0);
-      const totalCtvMs = shifts.reduce((sum,s)=>sum + reportCtvMs(s),0);
-      const totalSupportMs = shifts.reduce((sum,s)=>sum + shiftSupportMs(s),0);
+      // Giờ cá nhân: chỉ tính giờ host nếu mình là host, giờ trợ nếu mình là trợ live (không cộng giờ của người cùng ca).
+      const iAmHost = s=>!personal || s.hostId === currentUser.id;
+      const iAmSupport = s=>!personal || s.supportId === currentUser.id;
+      const totalHostMs = shifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportHostMs(s) : 0),0);
+      const totalCtvMs = shifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportCtvMs(s) : 0),0);
+      const totalSupportMs = shifts.reduce((sum,s)=>sum + (iAmSupport(s) ? shiftSupportMs(s) : 0),0);
       const totalLiveMs = totalHostMs + totalSupportMs + totalCtvMs;
       const totalGMV = reportedShifts.reduce((sum,s)=>sum+Number(effectiveReport(s).gmv||0),0);
       const totalOrders = reportedShifts.reduce((sum,s)=>sum+Number(effectiveReport(s).orders||0),0);
@@ -4493,7 +4498,7 @@
 
       document.getElementById("reportWrap").innerHTML = `
         <div class="grid stats-grid" style="margin-bottom:16px">
-          <div class="card"><div class="stat-title">Kênh đang lọc</div><div class="stat-value" style="font-size:22px">${selectedChannel === "all" ? "Tất cả" : selectedChannel}</div><div class="stat-note">${shifts.length} ca live</div></div>
+          <div class="card"><div class="stat-title">${personal ? "Ca live của bạn" : "Kênh đang lọc"}</div><div class="stat-value" style="font-size:22px">${selectedChannel === "all" ? "Tất cả" : selectedChannel}</div><div class="stat-note">${shifts.length} ca live${personal ? " bạn tham gia" : ""}</div></div>
           <div class="card"><div class="stat-title">Tổng giờ live</div><div class="stat-value" style="font-size:24px">${formatDuration(totalLiveMs)}</div><div class="stat-note">Host + trợ live + CTV</div></div>
           <div class="card"><div class="stat-title">Giờ host live</div><div class="stat-value" style="font-size:24px">${formatDuration(totalHostMs)}</div><div class="stat-note">${totalCtvMs ? `Đã trừ ${formatDuration(totalCtvMs)} giờ CTV` : "Tổng thời gian host"}</div></div>
           <div class="card"><div class="stat-title">Giờ trợ live</div><div class="stat-value" style="font-size:24px">${formatDuration(totalSupportMs)}</div><div class="stat-note">Tổng thời gian trợ live</div></div>
