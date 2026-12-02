@@ -2333,7 +2333,30 @@
       return getAccountShops(account).some(shop=>shop !== "Tất cả" && canViewShop(shop));
     }
     function isParticipant(shift){
-      return currentUser && (shift.hostId === currentUser.id || shift.supportId === currentUser.id);
+      return currentUser && (shift.hostId === currentUser.id || shift.supportId === currentUser.id || wasPastSupport(shift, currentUser.id));
+    }
+    // Trợ live đã out giữa ca (supportPast): tối đa 2 người trợ live trong một ca = 1 người đã out + 1 người đang giữ vị trí trợ live.
+    function wasPastSupport(shift, accountId){ return !!accountId && (shift?.supportPast || []).some(p=>p.id === accountId); }
+    function supportPastMs(shift, accountId=""){
+      return (shift?.supportPast || []).filter(p=>!accountId || p.id === accountId)
+        .reduce((sum,p)=>sum + Math.max(0, Number(p.endTs || 0) - Number(p.checkinTs || 0)),0);
+    }
+    // Có thể vào thay: trợ live hiện tại đã check-in và đã out, chưa có người nào out trước đó.
+    function supportHandoverOpen(shift){
+      return !!(shift?.supportId && shift.support?.checkinTs && shift.support?.endTs && (shift.supportPast || []).length < 1);
+    }
+    // Người nhận vị trí trợ live. Đang live thì bắt đầu tính giờ ngay lúc vào ca; người trợ live cũ (đã out) được lưu vào supportPast.
+    function takeSupportSlot(shift, account){
+      if(shift.supportId && shift.support?.checkinTs){
+        const old = shift.support;
+        shift.supportPast = [...(shift.supportPast || []), {id:shift.supportId, name:shift.supportName, checkinTs:old.checkinTs, checkinTime:old.checkinTime || "", endTs:old.endTs, endTime:old.endTime || "", checkinNote:old.checkinNote || "", endNote:old.endNote || ""}];
+      }
+      const live = !!(shift.host?.checkinTs && !shift.host?.endTs);
+      shift.supportId = account.id;
+      shift.supportName = account.name;
+      shift.support = {checkinTs:live ? nowTs() : null, checkinTime:live ? nowText() : "", endTs:null, endTime:"", photo:"", checkinNote:"", endNote:""};
+      shift.supportJoinedAt = nowText();
+      shift.supportJoinedTs = nowTs();
     }
     // Báo cáo bổ sung cho ca live còn thiếu: nhân viên tự nhập, chỉ được tính sau khi Admin/Lead Live duyệt.
     // supplement.status: draft (đang nhập) -> pending (chờ duyệt) -> approved (được tính) | rejected (bị từ chối, không tính).
@@ -2377,7 +2400,13 @@
       if(!isLiveParticipantAccount(account)) return "Chỉ Nhân viên hoặc Lead Live được tham gia ca";
       if(!shift) return "Không tìm thấy ca live";
       if(shift.hostId === account.id) return "Bạn đang là Host của ca này";
-      if(shift.supportId) return shift.supportId === account.id ? "Bạn đã tham gia ca này" : "Ca đã có trợ live";
+      if(shift.supportId === account.id) return "Bạn đã tham gia ca này";
+      if(wasPastSupport(shift, account.id)) return "Bạn đã out ca này, không tham gia lại được";
+      if(shift.supportId){
+        if(!shift.support?.checkinTs) return "Ca đã có trợ live";
+        if(!shift.support?.endTs) return "Trợ live hiện tại chưa out ca live";
+        if((shift.supportPast || []).length >= 1) return "Ca đã có đủ 2 trợ live";
+      }
       if(!accountCanHandleShop(account, shift.shop)) return "Bạn chưa được phân quyền shop này";
       const status = computeShiftStatus(shift).value;
       if(status === "ended" || status === "reported" || shift.host?.endTs) return "Ca live đã kết thúc";
@@ -2387,7 +2416,8 @@
     }
 
     function isOpenShiftForSupport(shift, account=currentUser){
-      if(!isLiveParticipantAccount(account) || !shift || shift.supportId) return false;
+      if(!isLiveParticipantAccount(account) || !shift) return false;
+      if(shift.supportId && !supportHandoverOpen(shift)) return false;
       if(shift.hostId === account.id || !accountCanHandleShop(account, shift.shop)) return false;
       const status = computeShiftStatus(shift).value;
       if(status === "ended" || status === "reported" || shift.host?.endTs) return false;
@@ -2444,11 +2474,7 @@
             if(!remoteAccount) throw new Error("Tài khoản không còn quyền tham gia ca live");
             const reason = supportOpenShiftReason(remoteShift, remoteAccount, remoteDb.shifts || []);
             if(reason) throw new Error(reason);
-            remoteShift.supportId = remoteAccount.id;
-            remoteShift.supportName = remoteAccount.name;
-            remoteShift.support = remoteShift.support || {checkinTs:null,checkinTime:"",endTs:null,endTime:"",photo:"",checkinNote:"",endNote:""};
-            remoteShift.supportJoinedAt = nowText();
-            remoteShift.supportJoinedTs = nowTs();
+            takeSupportSlot(remoteShift, remoteAccount);
             const log = appendSupportJoinLog(remoteDb, remoteShift, remoteAccount, "Firestore + LocalStorage cache");
             applyOperationalBounds(remoteDb);
             const bytes = cloudDocumentSizeBytes(remoteDb);
@@ -2585,8 +2611,13 @@
       return shift && shift.supportId ? (shift.supportName || "Trợ live") : "Không có";
     }
 
+    // Nhiều trợ live trong một ca (đã out → đang giữ vị trí): "A → B".
+    function supportNamesLabel(shift){
+      const names = [...(shift?.supportPast || []).map(p=>p.name), shift?.supportId ? (shift.supportName || "Trợ live") : ""].filter(Boolean);
+      return names.length ? names.join(" → ") : "Không có";
+    }
     function shiftPeopleLabel(shift){
-      return `${shift.hostName || "-"}/${supportNameLabel(shift)}`;
+      return `${shift.hostName || "-"}/${supportNamesLabel(shift)}`;
     }
 
     function selectedAccountShopsFromForm(){
@@ -3268,10 +3299,10 @@
       const role = userRoleInShift(shift);
       if(!role){
         return isOpenShiftForSupport(shift) && !supportOpenShiftReason(shift)
-          ? `<button class="green" onclick="joinShiftAsSupport('${shift.id}')">+ Tham gia trợ live</button>` : "";
+          ? `<button class="green" onclick="joinShiftAsSupport('${shift.id}')">${supportHandoverOpen(shift) ? "+ Tham gia thay trợ live" : "+ Tham gia trợ live"}</button>` : "";
       }
       if(canCheckin(shift,role)) return `<button class="green" onclick="openCheckinModal('${shift.id}','${role}')">Check-in ${roleNameInShift(role)}</button>`;
-      if(canEndLive(shift,role)) return `<button class="red" onclick="openEndModal('${shift.id}','${role}')">Kết thúc ${roleNameInShift(role)}</button>`;
+      if(canEndLive(shift,role)) return `<button class="red" onclick="openEndModal('${shift.id}','${role}')">${role === "support" ? "Out ca live" : "Kết thúc " + roleNameInShift(role)}</button>`;
       return reportActionButton(shift).replace(/class="small /,'class="');
     }
     function renderMyShift(){
@@ -3303,7 +3334,7 @@
         const sessionMetrics = shiftUsesManualMetrics(liveShift) ? matchedShopeeMetrics(liveShift) : null;
         const r = sessionMetrics || effectiveReport(liveShift);
         const sessionLabel = sessionMetrics ? " cả phiên" : "";
-        const endBtn = canEndLive(liveShift,liveRole) ? `<button class="red" onclick="openEndModal('${liveShift.id}','${liveRole}')">Kết thúc ${roleNameInShift(liveRole)}</button>` : "";
+        const endBtn = canEndLive(liveShift,liveRole) ? `<button class="red" onclick="openEndModal('${liveShift.id}','${liveRole}')">${liveRole === "support" ? "Out ca live" : "Kết thúc " + roleNameInShift(liveRole)}</button>` : "";
         const checkinBtn = canCheckin(liveShift,liveRole) ? `<button onclick="openCheckinModal('${liveShift.id}','${liveRole}')">Check-in ${roleNameInShift(liveRole)}</button>` : "";
         liveNow = `
           <section class="live-now" aria-label="Ca đang live">
@@ -3382,19 +3413,19 @@
       if(st.value === "active"){ alertColor = "green"; alertText = "Ca live đang hoạt động, thời gian đang được tính theo thời gian thực."; }
       if(st.value === "ended"){ alertColor = "blue"; alertText = "Ca live đã kết thúc, có thể nhập báo cáo sau live."; }
       if(st.value === "reported"){ alertColor = "purple"; alertText = "Ca đã có báo cáo sau live."; }
-      if(canParticipateInLive() && !hasSupport && isOpenShiftForSupport(shift)){
+      if(canParticipateInLive() && (!hasSupport || supportHandoverOpen(shift)) && isOpenShiftForSupport(shift)){
         alertColor = "blue";
-        alertText = "Ca này đang chưa có trợ live. Bạn có thể đăng ký tham gia.";
+        alertText = supportHandoverOpen(shift) ? "Trợ live trước đã out ca. Bạn có thể tham gia thay." : "Ca này đang chưa có trợ live. Bạn có thể đăng ký tham gia.";
       }
       const pendingReq = currentUser ? getPendingReportEditRequest(shift.id, canManageShift(shift) ? "" : currentUser.id) : null;
 
       const roleActions = [];
-      if(canParticipateInLive() && !hasSupport && isOpenShiftForSupport(shift)){
+      if(canParticipateInLive() && (!hasSupport || supportHandoverOpen(shift)) && isOpenShiftForSupport(shift)){
         const joinReason = supportOpenShiftReason(shift);
         if(joinReason){
           roleActions.push(`<button class="small secondary" disabled title="${escapeAttr(joinReason)}">Không thể tham gia</button>`);
         }else{
-          roleActions.push(`<button class="small green" onclick="joinShiftAsSupport('${shift.id}')">+ Tham gia trợ live</button>`);
+          roleActions.push(`<button class="small green" onclick="joinShiftAsSupport('${shift.id}')">${supportHandoverOpen(shift) ? "+ Tham gia thay trợ live" : "+ Tham gia trợ live"}</button>`);
         }
       }
       if((canManageShift(shift) || myRole === "host") && canCheckin(shift,"host")){
@@ -3407,7 +3438,7 @@
         roleActions.push(`<button class="small green" onclick="openCheckinModal('${shift.id}','support')">Trợ live check-in</button>`);
       }
       if(hasSupport && (canManageShift(shift) || myRole === "support") && canEndLive(shift,"support")){
-        roleActions.push(`<button class="small red" onclick="openEndModal('${shift.id}','support')">Kết thúc trợ live</button>`);
+        roleActions.push(`<button class="small red" onclick="openEndModal('${shift.id}','support')">Out ca live (trợ live)</button>`);
       }
 
       // Nhân viên: nút thao tác đặt ngay dưới tiêu đề, ẩn các ô chỉ số khi ca chưa bắt đầu.
@@ -3523,7 +3554,7 @@
                 <td><span class="badge ${st.color}">${st.label}</span></td>
                 <td>${s.goal || "-"}</td>
                 <td>
-                  ${canParticipateInLive() && !s.supportId && isOpenShiftForSupport(s) ? (supportOpenShiftReason(s) ? `<button class="small secondary" disabled title="${escapeAttr(supportOpenShiftReason(s))}">Không thể tham gia</button>` : `<button class="small green" onclick="joinShiftAsSupport('${s.id}')">+ Tham gia trợ live</button>`) : ""}
+                  ${canParticipateInLive() && (!s.supportId || supportHandoverOpen(s)) && isOpenShiftForSupport(s) ? (supportOpenShiftReason(s) ? `<button class="small secondary" disabled title="${escapeAttr(supportOpenShiftReason(s))}">Không thể tham gia</button>` : `<button class="small green" onclick="joinShiftAsSupport('${s.id}')">${supportHandoverOpen(s) ? "+ Tham gia thay trợ live" : "+ Tham gia trợ live"}</button>`) : ""}
                   ${(canManageShift(s) || isParticipant(s)) ? `<button class="small purple" onclick="openLiveUrlModal('${s.id}')">${s.shopeeLiveId ? "Sửa link live" : "Nhập link live"}</button>` : ""}
                   ${canManageShift(s)?`<button class="small" onclick="editShift('${s.id}')">Sửa</button> <button class="small red" onclick="deleteShift('${s.id}')">Xóa</button> <button class="small secondary" onclick="openHistoryForShift('${s.id}')">Lịch sử</button>`:`<button class="small secondary" onclick="openHistoryForShift('${s.id}')">Lịch sử</button>`}
                 </td>
@@ -3775,9 +3806,21 @@
       return Number(shift.report?.hostActualMs || roleEffectiveMs(shift,"host"));
     }
 
-    function shiftSupportMs(shift){
+    // Giờ của trợ live đang giữ vị trí (hoặc người trợ live duy nhất).
+    function currentSupportMs(shift){
       if(!shift.supportId) return 0;
       return Number(shift.report?.supportActualMs || roleEffectiveMs(shift,"support"));
+    }
+    // Tổng giờ trợ live của ca = người đang giữ vị trí + người đã out trước đó.
+    function shiftSupportMs(shift){ return currentSupportMs(shift) + supportPastMs(shift); }
+    // Giờ trợ live của riêng một người trong ca.
+    function supportMsFor(shift, accountId){
+      return (shift.supportId === accountId ? currentSupportMs(shift) : 0) + supportPastMs(shift, accountId);
+    }
+    function supportBreakdownHtml(shift){
+      if(!(shift.supportPast || []).length) return "";
+      const rows = [...shift.supportPast.map(p=>[p.name, Math.max(0, Number(p.endTs || 0) - Number(p.checkinTs || 0))]), [shift.supportName, currentSupportMs(shift)]];
+      return rows.map(([n,ms])=>`<br/><span class="meta">${escapeHtml(n || "-")}: ${formatDuration(ms)}</span>`).join("");
     }
 
     // Giờ live cộng tác viên chỉ dùng trong báo cáo sau live: giờ Host trong báo cáo = giờ Host thực tế - giờ CTV.
@@ -3804,7 +3847,7 @@
 
     function employeeGmvInShifts(accountId, shifts){
       return shifts
-        .filter(s=>isSupplementCounted(s) && (s.report || s.shopeeMetrics) && (s.hostId === accountId || s.supportId === accountId))
+        .filter(s=>isSupplementCounted(s) && (s.report || s.shopeeMetrics) && (s.hostId === accountId || s.supportId === accountId || wasPastSupport(s, accountId)))
         .reduce((sum,s)=>sum + Number(effectiveReport(s).gmv || 0),0);
     }
 
@@ -3812,7 +3855,7 @@
       return shifts.reduce((sum,s)=>{
         if(!isSupplementCounted(s)) return sum;
         if(s.hostId === accountId) return sum + shiftHostMs(s);
-        if(s.supportId === accountId) return sum + shiftSupportMs(s);
+        if(s.supportId === accountId || wasPastSupport(s, accountId)) return sum + supportMsFor(s, accountId);
         if(s.report?.ctvEnabled && s.report.ctvId === accountId) return sum + reportCtvMs(s);
         return sum;
       },0);
@@ -4586,7 +4629,7 @@
       const totalHostMs = countedShifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportHostMs(s) : 0),0);
       const totalCtvMs = countedShifts.reduce((sum,s)=>sum + (personal ? (ctvOnlyShift(s) ? reportCtvMs(s) : 0) : reportCtvMs(s)),0);
       const hostCtvDeductedMs = countedShifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportCtvMs(s) : 0),0);
-      const totalSupportMs = countedShifts.reduce((sum,s)=>sum + (iAmSupport(s) ? shiftSupportMs(s) : 0),0);
+      const totalSupportMs = countedShifts.reduce((sum,s)=>sum + (personal ? supportMsFor(s, currentUser.id) : shiftSupportMs(s)),0);
       const totalLiveMs = totalHostMs + totalSupportMs + totalCtvMs;
       const totalGMV = reportedShifts.reduce((sum,s)=>sum+Number(effectiveReport(s).gmv||0),0);
       const totalOrders = reportedShifts.reduce((sum,s)=>sum+Number(effectiveReport(s).orders||0),0);
@@ -4711,10 +4754,10 @@
                   <td>${s.date}<br/><span class="meta">${s.start}-${s.end}</span><br/>${campaignBadgeHtml(s)}${s.supplement ? `<br/><span class="badge yellow">Bổ sung</span>` : ""}</td>
                   <td><span class="badge purple">${s.shop || "Khác"}</span></td>
                   <td><strong>${s.hostName}</strong></td>
-                  <td>${supportNameLabel(s)}</td>
+                  <td>${supportNamesLabel(s)}</td>
                   <td>${formatDuration(reportHostMs(s))}${reportCtvMs(s) ? `<br/><span class="meta">Thực tế ${formatDuration(shiftHostMs(s))}</span>` : ""}</td>
                   <td>${reportCtvMs(s) ? `<strong>${formatDuration(reportCtvMs(s))}</strong><br/><span class="meta">${escapeHtml(s.report.ctvName || "")}</span>` : "-"}</td>
-                  <td>${formatDuration(shiftSupportMs(s))}</td>
+                  <td>${formatDuration(shiftSupportMs(s))}${supportBreakdownHtml(s)}</td>
                   <td>${money(r.gmv || 0)}</td>
                   <td>${Number(r.orders || 0).toLocaleString("vi-VN")}</td>
                   <td>${Number(r.coins || 0).toLocaleString("vi-VN")}</td>
@@ -5229,6 +5272,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
       document.getElementById("endRole").value = role;
       document.getElementById("endMeta").textContent = `${roleNameInShift(role)} · ${role==="host"?s.hostName:supportNameLabel(s)}`;
       document.getElementById("endDurationText").innerHTML = `Thời gian đang tính: <b>${formatDuration(actualMs(s[role]))}</b>. Sau khi xác nhận sẽ chốt thời gian; ảnh checkout sẽ chụp khi bấm Nhập báo cáo.`;
+      if(role === "support") document.getElementById("endDurationText").innerHTML += "<br>Bạn sẽ <b>out khỏi ca live</b>: giờ của bạn được chốt, ca vẫn tiếp tục với host và có thể có một trợ live khác tham gia thay (tối đa 2 trợ live mỗi ca).";
       document.getElementById("endNote").value = "";
       openModal("endModal");
     }
@@ -7184,10 +7228,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
             const remoteShift=v38Clone(raw.shift||{});
             const reason=supportOpenShiftReason(remoteShift,remoteAccount,freshShifts);
             if(reason)throw new Error(reason);
-            remoteShift.supportId=remoteAccount.id;
-            remoteShift.supportName=remoteAccount.name;
-            remoteShift.support=remoteShift.support||{checkinTs:null,checkinTime:"",endTs:null,endTime:"",photo:"",checkinNote:"",endNote:""};
-            remoteShift.supportJoinedAt=nowText(); remoteShift.supportJoinedTs=nowTs();
+            takeSupportSlot(remoteShift,remoteAccount);
             const envelope={shift:remoteShift,notes:v38Clone(raw.notes||[]),histories:v38Clone(raw.histories||[]),reportEditRequests:v38Clone(raw.reportEditRequests||[]),lateReportRequests:v38Clone(raw.lateReportRequests||[])};
             transaction.set(v38ShiftRef(shiftId),v38EnvelopeMetadata(envelope),{merge:true});
             return {envelope,account:remoteAccount};
@@ -7197,9 +7238,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
           lastSyncedDb=lastSyncedDb||v38Clone(db); v38ReplaceEnvelopeInDb(lastSyncedDb,result.envelope);
           localDirty=true; persistLocalSnapshot(); await saveDB({immediate:true});
         }else{
-          localShift.supportId=currentUser.id; localShift.supportName=currentUser.name;
-          localShift.support=localShift.support||{checkinTs:null,checkinTime:"",endTs:null,endTime:"",photo:"",checkinNote:"",endNote:""};
-          localShift.supportJoinedAt=nowText(); localShift.supportJoinedTs=nowTs();
+          takeSupportSlot(localShift,currentUser);
           appendSupportJoinLog(db,localShift,currentUser,"LocalStorage"); await saveDB({immediate:true});
         }
         renderContent(); toast("Đã tham gia ca với vai trò trợ live");
