@@ -938,6 +938,7 @@
             <p>Bảng báo cáo tự động nhận dữ liệu phiên live Shopee theo Live ID; nếu chưa có Live ID sẽ chỉ đối chiếu dữ liệu theo khung giờ.</p>
           </div>
           <div class="toolbar">
+            <button id="supplementBtn" class="green hidden" onclick="openSupplementModal()">+ Bổ sung ca live thiếu</button>
             <button id="reportShopeeSettingsBtn" class="secondary" onclick="openShopeeSettings()">Cấu hình Worker Shopee</button>
             <button onclick="exportXLS()">Xuất XLS</button>
           </div>
@@ -1188,31 +1189,49 @@
     </div>
   </div>
 
+  <div id="supplementModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3>Bổ sung ca live còn thiếu</h3>
+          <div class="meta">Nhập thông tin ca đã live nhưng chưa có trên hệ thống, rồi nhập báo cáo như các ca khác. Báo cáo sẽ gửi Admin/Lead Live duyệt, được duyệt mới tính vào giờ live và GMV.</div>
+        </div>
+        <button class="close" onclick="closeModal('supplementModal')">×</button>
+      </div>
+      <div class="form-grid three">
+        <div class="form-field"><label for="supplementShop">Kênh bán</label><select id="supplementShop" onchange="refreshSupplementOther()"></select></div>
+        <div class="form-field"><label for="supplementDate">Ngày live</label><input id="supplementDate" type="date"></div>
+        <div class="form-field"><label for="supplementRole">Vai trò của bạn</label>
+          <select id="supplementRole" onchange="refreshSupplementOther()"><option value="host">Host live</option><option value="support">Trợ live (LA)</option></select></div>
+        <div class="form-field"><label for="supplementStart">Giờ bắt đầu live thực tế</label><input id="supplementStart" type="time"></div>
+        <div class="form-field"><label for="supplementEnd">Giờ kết thúc live thực tế</label><input id="supplementEnd" type="time"></div>
+        <div class="form-field"><label for="supplementOther" id="supplementOtherLabel">Trợ live (nếu có)</label><select id="supplementOther"></select></div>
+      </div>
+      <div class="form-field">
+        <label for="supplementLiveUrl">Link phiên live Shopee / Live ID (nếu có)</label>
+        <input id="supplementLiveUrl" placeholder="Dán link hoặc Live ID để Admin đối chiếu">
+      </div>
+      <div class="form-field">
+        <label for="supplementReason">Lý do bổ sung ca (bắt buộc)</label>
+        <textarea id="supplementReason" placeholder="Ví dụ: Live thêm ngoài lịch, quên bấm bắt đầu trên hệ thống..."></textarea>
+      </div>
+      <div class="actions"><button class="green" onclick="confirmSupplement()">Tiếp tục nhập báo cáo</button></div>
+    </div>
+  </div>
+
   <div id="checkinModal" class="modal-backdrop">
     <div class="modal">
       <div class="modal-head">
         <div>
-          <h3>Chụp check-in = Bắt đầu live</h3>
+          <h3>Bắt đầu live</h3>
           <div class="meta" id="checkinMeta">---</div>
         </div>
         <button class="close" onclick="closeCheckinModal()">×</button>
       </div>
       <input type="hidden" id="checkinShiftId">
       <input type="hidden" id="checkinRole">
-      <div class="camera-box">
-        <div>
-          <video id="cameraVideo" autoplay="" playsinline=""></video>
-          <div class="actions">
-            <button onclick="capturePhoto()">Chụp ảnh</button>
-            <button class="gray" onclick="startCamera()">Mở lại camera</button>
-          </div>
-        </div>
-        <div>
-          <canvas id="cameraCanvas"></canvas>
-          <div class="warning-note">
-            Sau khi xác nhận check-in, ca live sẽ chuyển sang <b>đang hoạt động</b> và bắt đầu tính thời gian theo thời gian thực cho đúng người check-in.
-          </div>
-        </div>
+      <div class="warning-note">
+        Sau khi bấm bắt đầu, ca live sẽ chuyển sang <b>đang hoạt động</b> và bắt đầu tính thời gian theo thời gian thực cho đúng người bắt đầu live. Không cần chụp ảnh khi bắt đầu; ảnh chỉ chụp khi checkout lúc báo cáo.
       </div>
       <div class="form-field">
         <label for="checkinShopeeLiveUrl">Link phiên live Shopee <span id="checkinLiveRequired">(bắt buộc với host)</span></label>
@@ -2316,10 +2335,16 @@
     function isParticipant(shift){
       return currentUser && (shift.hostId === currentUser.id || shift.supportId === currentUser.id);
     }
+    // Báo cáo bổ sung cho ca live còn thiếu: nhân viên tự nhập, chỉ được tính sau khi Admin/Lead Live duyệt.
+    // supplement.status: draft (đang nhập) -> pending (chờ duyệt) -> approved (được tính) | rejected (bị từ chối, không tính).
+    function isSupplementCounted(shift){ return !shift?.supplement || shift.supplement.status === "approved"; }
+    function pendingSupplementShifts(){
+      return (db?.shifts || []).filter(s=>s.supplement?.status === "pending" && (isAdmin() || (isLeadLive() && canViewShift(s))));
+    }
     // Người chỉ làm cộng tác viên (CTV) trong báo cáo của ca, không phải host hay trợ live: chỉ được tính giờ live CTV.
     function isCtvOnly(shift, account=currentUser){
       const r = shift?.report;
-      return !!(account && r?.ctvEnabled && r.ctvId === account.id && shift.hostId !== account.id && shift.supportId !== account.id);
+      return !!(account && r?.ctvEnabled && r.ctvId === account.id && shift.hostId !== account.id && shift.supportId !== account.id && isSupplementCounted(shift));
     }
     function userRoleInShift(shift){
       if(!currentUser) return "";
@@ -2487,7 +2512,7 @@
     // Ca dùng số liệu host nhập (không lấy số Shopee, giờ live theo check-in): theo ô tích trong báo cáo;
     // chưa có báo cáo thì tự bật khi là phiên chung, vì số Shopee lúc đó là của cả phiên chứ không riêng ca nào.
     function shiftUsesManualMetrics(shift){
-      return shift?.report ? !!shift.report.manualMetrics : shiftSharesLiveSession(shift);
+      return shift?.report ? !!shift.report.manualMetrics : (!!shift?.supplement || shiftSharesLiveSession(shift));
     }
 
     function shopeeLiveRange(shift, manual = shiftUsesManualMetrics(shift)){
@@ -2652,6 +2677,8 @@
         : (isLeadLive() ? "Lead Live vận hành đầy đủ các shop được phân quyền, ngoại trừ hệ thống kết nối" : "Nhân viên đăng ký Host hoặc tham gia Trợ live theo từng ca")) + " · " + cloudStatusText();
       const shopeeSettingsBtn = document.getElementById("reportShopeeSettingsBtn");
       if(shopeeSettingsBtn) shopeeSettingsBtn.classList.toggle("hidden", !isAdmin());
+      const supplementBtn = document.getElementById("supplementBtn");
+      if(supplementBtn) supplementBtn.classList.toggle("hidden", !(isEmployee() || isLeadLive()));
       const reportSyncSettingsBtn = document.getElementById("reportSyncSettingsBtn");
       if(reportSyncSettingsBtn) reportSyncSettingsBtn.classList.toggle("hidden", !isAdmin());
       renderTabs();
@@ -2661,7 +2688,7 @@
     }
 
     function renderTabs(){
-      const pendingCount = pendingReportEditRequests().length + visibleLateReportRequests("pending").length;
+      const pendingCount = pendingReportEditRequests().length + visibleLateReportRequests("pending").length + pendingSupplementShifts().length;
       const tabs = isAdmin()
         ? [["dashboard","Tổng quan"],["register","Đăng ký ca live"],["accounts","Tài khoản"],["kpi","KPI Campaign"],["notes","Ghi chú phát sinh"],["reports","Báo cáo sau live"],["shopee","Kết nối Shopee"],["approvals",`Duyệt báo cáo${pendingCount ? " ("+pendingCount+")" : ""}`],["history","Lịch sử chỉnh sửa"],["backup","Sao lưu & khôi phục"]]
         : (isLeadLive()
@@ -2900,6 +2927,8 @@
         (!shift.host.checkinTs || shift.host.endTs) &&
         (!hasSupport || !shift.support.checkinTs || shift.support.endTs);
 
+      if(shift.supplement?.status === "pending") return {label:"Chờ duyệt bổ sung",color:"yellow",card:"supplement",value:"supplement_pending"};
+      if(shift.supplement?.status === "rejected") return {label:"Bổ sung bị từ chối",color:"red",card:"supplement",value:"supplement_rejected"};
       if(shift.report) return {label:"Đã báo cáo",color:"purple",card:"reported",value:"reported"};
       if(anyLive) return {label:"Đang hoạt động",color:"green",card:"active",value:"active"};
       if(anyStarted && bothEndedOrNotStarted) return {label:"Đã kết thúc live",color:"blue",card:"ended",value:"ended"};
@@ -2936,7 +2965,7 @@
       return ts ? new Date(ts).toLocaleString("vi-VN",{hour:"2-digit",minute:"2-digit",day:"2-digit",month:"2-digit",year:"numeric"}) : "-";
     }
     function isEmployeeReportLate(shift){
-      return isEmployee() && !shift?.report && employeeReportDeadline(shift) > 0 && nowTs() > employeeReportDeadline(shift);
+      return isEmployee() && !shift?.supplement && !shift?.report && employeeReportDeadline(shift) > 0 && nowTs() > employeeReportDeadline(shift);
     }
     function lateReportRequestForShift(shiftId, requesterId=currentUser?.id || ""){
       return (db.lateReportRequests || []).find(r=>r.shiftId === shiftId && r.requestedById === requesterId && ["pending","approved"].includes(r.status) && !r.consumed) || null;
@@ -3532,8 +3561,9 @@
       `;
     }
 
-    function visibleShifts(){
-      const shifts = db.shifts.filter(s=>canViewShift(s));
+    // includeSupplements: trang Báo cáo hiện cả ca bổ sung đang chờ duyệt / bị từ chối (không tính vào tổng); nơi khác chỉ lấy ca đã được tính.
+    function visibleShifts(includeSupplements=false){
+      const shifts = db.shifts.filter(s=>canViewShift(s) && (isSupplementCounted(s) || (includeSupplements && s.supplement.status !== "draft")));
       return getChannelFilteredShifts(shifts);
     }
 
@@ -3545,7 +3575,7 @@
     function monthLabel(month){ const [y,m] = String(month).split("-"); return `Tháng ${m}/${y}`; }
     function shiftInViewMonth(shift){ return String(shift?.date || "").slice(0,7) === activeViewMonth(); }
     function isHomeShift(shift){ return shiftInViewMonth(shift) && !shift.report; }
-    function monthShifts(){ return visibleShifts().filter(shiftInViewMonth); }
+    function monthShifts(includeSupplements=false){ return visibleShifts(includeSupplements).filter(shiftInViewMonth); }
     function viewMonthOptions(){
       const months = new Set((db.shifts || []).map(s=>String(s.date || "").slice(0,7)).filter(m=>/^\d{4}-\d{2}$/.test(m)));
       for(let i=-2; i<=12; i++) months.add(v39MonthStart(i).slice(0,7)); // 2 tháng tới + 12 tháng trước
@@ -3774,12 +3804,13 @@
 
     function employeeGmvInShifts(accountId, shifts){
       return shifts
-        .filter(s=>(s.report || s.shopeeMetrics) && (s.hostId === accountId || s.supportId === accountId))
+        .filter(s=>isSupplementCounted(s) && (s.report || s.shopeeMetrics) && (s.hostId === accountId || s.supportId === accountId))
         .reduce((sum,s)=>sum + Number(effectiveReport(s).gmv || 0),0);
     }
 
     function employeeLiveMsInShifts(accountId, shifts){
       return shifts.reduce((sum,s)=>{
+        if(!isSupplementCounted(s)) return sum;
         if(s.hostId === accountId) return sum + shiftHostMs(s);
         if(s.supportId === accountId) return sum + shiftSupportMs(s);
         if(s.report?.ctvEnabled && s.report.ctvId === accountId) return sum + reportCtvMs(s);
@@ -4109,6 +4140,130 @@
       saveDB({immediate:true}); renderContent(); toast("Đã từ chối yêu cầu mở báo cáo");
     }
 
+    // ===== Bổ sung ca live còn thiếu =====
+    function openSupplementModal(){
+      if(!(isEmployee() || isLeadLive())) return toast("Chỉ nhân viên hoặc Lead Live cần bổ sung ca live thiếu");
+      const shops = getChannels().filter(shop=>canViewShop(shop));
+      if(!shops.length) return toast("Bạn chưa được phân kênh bán nào");
+      document.getElementById("supplementShop").innerHTML = shops.map(x=>`<option value="${escapeAttr(x)}" ${x === selectedChannel ? "selected" : ""}>${escapeHtml(x)}</option>`).join("");
+      const date = document.getElementById("supplementDate");
+      date.value = todayISO(); date.max = todayISO();
+      document.getElementById("supplementRole").value = "host";
+      ["supplementStart","supplementEnd","supplementLiveUrl","supplementReason"].forEach(id=>{ document.getElementById(id).value = ""; });
+      refreshSupplementOther();
+      openModal("supplementModal");
+    }
+    function refreshSupplementOther(){
+      const shop = document.getElementById("supplementShop").value;
+      const role = document.getElementById("supplementRole").value;
+      document.getElementById("supplementOtherLabel").textContent = role === "host" ? "Trợ live (nếu có)" : "Host của ca (bắt buộc)";
+      const people = db.accounts.filter(a=>a.status === "active" && isLiveParticipantAccount(a) && a.id !== currentUser.id && accountCanHandleShop(a, shop));
+      document.getElementById("supplementOther").innerHTML = (role === "host" ? `<option value="">Không có</option>` : `<option value="">Chọn host</option>`)
+        + people.map(a=>`<option value="${escapeAttr(a.id)}">${escapeHtml(a.name)} · ${escapeHtml(roleLabel(a.role))}</option>`).join("");
+    }
+    function confirmSupplement(){
+      const shop = document.getElementById("supplementShop").value;
+      const date = document.getElementById("supplementDate").value;
+      const role = document.getElementById("supplementRole").value;
+      const startT = document.getElementById("supplementStart").value;
+      const endT = document.getElementById("supplementEnd").value;
+      const otherId = document.getElementById("supplementOther").value;
+      const reason = document.getElementById("supplementReason").value.trim();
+      const liveInput = cleanShopeeLiveUrl(document.getElementById("supplementLiveUrl").value);
+      const liveId = parseShopeeLiveId(liveInput);
+      if(!shop || !date || !startT || !endT) return toast("Nhập đủ kênh bán, ngày và giờ live thực tế");
+      if(date > todayISO()) return toast("Chỉ bổ sung ca live đã diễn ra");
+      if(reason.length < 5) return toast("Nhập lý do bổ sung ca live");
+      if(role === "support" && !otherId) return toast("Chọn host của ca");
+      if(liveInput && !liveId) return toast("Link live Shopee chưa hợp lệ, chưa tách được Live ID");
+      const startTs = Date.parse(`${date}T${startT}:00+07:00`);
+      let endTs = Date.parse(`${date}T${endT}:00+07:00`);
+      if(endTs <= startTs) endTs += 24*3600*1000;
+      if(endTs - startTs > 16*3600*1000) return toast("Một ca live không dài quá 16 giờ");
+      if(endTs > nowTs()) return toast("Giờ kết thúc phải là thời điểm đã qua");
+      const conflict = participantScheduleConflict({id:"", date, start:startT, end:endT, shop}, currentUser.id);
+      if(conflict) return toast(`Bạn đã có ca ${conflict.date} · ${conflict.start}-${conflict.end} · ${conflict.shop || "Khác"} trùng giờ này. Nếu là ca đó, hãy nhập báo cáo ở ca đó.`);
+      const other = otherId ? db.accounts.find(a=>a.id === otherId) : null;
+      const fmt = ts=>new Date(ts).toLocaleString("vi-VN",{hour:"2-digit",minute:"2-digit",second:"2-digit",day:"2-digit",month:"2-digit",year:"numeric"});
+      const worked = ()=>({checkinTs:startTs,checkinTime:fmt(startTs),endTs,endTime:fmt(endTs),photo:"",checkinNote:"",endNote:""});
+      const idle = ()=>({checkinTs:null,checkinTime:"",endTs:null,endTime:"",photo:"",checkinNote:"",endNote:""});
+      const asHost = role === "host";
+      const supportPerson = asHost ? other : currentUser;
+      const shift = {
+        id:id(), date, start:startT, end:endT, shop,
+        hostId:asHost ? currentUser.id : other.id, hostName:asHost ? currentUser.name : other.name,
+        supportId:supportPerson ? supportPerson.id : "", supportName:supportPerson ? supportPerson.name : "Không có",
+        shopeeLiveUrl:liveInput, shopeeLiveId:liveId, goal:"", status:"scheduled",
+        host:asHost ? worked() : idle(), support:asHost ? idle() : worked(),
+        report:null, createdById:currentUser.id, createdByName:currentUser.name, createdAt:nowText(),
+        supplement:{status:"draft",requestedById:currentUser.id,requestedByName:currentUser.name,requestedRole:role === "host" ? "Host" : "Trợ live",requestedAt:nowText(),requestedTs:nowTs(),reason}
+      };
+      db.shifts.push(shift);
+      closeModal("supplementModal");
+      openReportModal(shift.id, true);
+    }
+
+    function approveSupplement(shiftId){
+      if(!canReviewReportRequests()) return toast("Chỉ Admin hoặc Lead Live được duyệt");
+      const s = db.shifts.find(x=>x.id === shiftId);
+      if(!s || s.supplement?.status !== "pending") return toast("Báo cáo bổ sung không còn chờ duyệt");
+      if(!canManageShift(s)) return toast("Bạn không phụ trách shop này");
+      if(s.supplement.requestedById === currentUser.id && !isAdmin()) return toast("Bạn không thể tự duyệt báo cáo bổ sung của chính mình");
+      s.supplement.status = "approved"; s.supplement.reviewedById = currentUser.id; s.supplement.reviewedByName = currentUser.name;
+      s.supplement.reviewedAt = nowText(); s.supplement.reviewedTs = nowTs();
+      if(s.report){ s.report.approvedAt = nowText(); s.report.approvedBy = currentUser.name; s.report.approvedById = currentUser.id; }
+      recordDatabaseEvent({module:"approval_admin",action:`${roleLabel(currentUser.role)} duyệt báo cáo ca live bổ sung`,shift:s,after:cloneData(s.report || {}),details:{requester:s.supplement.requestedByName,gmv:s.report?.gmv,orders:s.report?.orders}});
+      saveDB({immediate:true}); renderContent(); toast("Đã duyệt, ca bổ sung được tính vào giờ live và GMV");
+    }
+    function rejectSupplement(shiftId){
+      if(!canReviewReportRequests()) return toast("Chỉ Admin hoặc Lead Live được từ chối");
+      const s = db.shifts.find(x=>x.id === shiftId);
+      if(!s || s.supplement?.status !== "pending") return toast("Báo cáo bổ sung không còn chờ duyệt");
+      if(!canManageShift(s)) return toast("Bạn không phụ trách shop này");
+      const reason = prompt("Lý do từ chối báo cáo bổ sung:", "");
+      if(reason === null) return;
+      s.supplement.status = "rejected"; s.supplement.rejectReason = String(reason || "").trim();
+      s.supplement.reviewedById = currentUser.id; s.supplement.reviewedByName = currentUser.name; s.supplement.reviewedAt = nowText(); s.supplement.reviewedTs = nowTs();
+      recordDatabaseEvent({module:"approval_admin",action:`${roleLabel(currentUser.role)} từ chối báo cáo ca live bổ sung`,shift:s,after:cloneData(s.report || {}),details:{requester:s.supplement.requestedByName,reason:s.supplement.rejectReason}});
+      saveDB({immediate:true}); renderContent(); toast("Đã từ chối báo cáo bổ sung");
+    }
+    function renderSupplementApprovals(){
+      const pending = pendingSupplementShifts().sort((a,b)=>Number(b.supplement.requestedTs || 0) - Number(a.supplement.requestedTs || 0));
+      const reviewed = (db.shifts || []).filter(s=>["approved","rejected"].includes(s.supplement?.status) && (isAdmin() || canViewShift(s)))
+        .sort((a,b)=>Number(b.supplement.reviewedTs || 0) - Number(a.supplement.reviewedTs || 0)).slice(0,30);
+      const card = s=>{
+        const r = effectiveReport(s), p = s.supplement;
+        const cell = (label, value)=>`<tr><td><strong>${label}</strong></td><td>${value}</td></tr>`;
+        return `
+          <div class="card" style="margin-bottom:14px">
+            <div class="section-head" style="margin:0 0 12px">
+              <div>
+                <h2 style="font-size:18px">${escapeHtml(shiftLabel(s))}</h2>
+                <p>Người gửi: <b>${escapeHtml(p.requestedByName || "-")}</b> (${escapeHtml(p.requestedRole || "-")}) · Gửi lúc ${escapeHtml(p.submittedAt || p.requestedAt || "-")}</p>
+                <p>Lý do bổ sung: ${escapeHtml(p.reason || "-")}</p>
+              </div>
+              <span class="badge yellow">Chờ duyệt</span>
+            </div>
+            <div class="table-scroll"><table><tbody>
+              ${cell("Giờ live thực tế", `Host ${formatDuration(reportHostMs(s))} · Trợ live ${formatDuration(shiftSupportMs(s))}${reportCtvMs(s) ? ` · CTV ${escapeHtml(s.report.ctvName || "")} ${formatDuration(reportCtvMs(s))}` : ""}`)}
+              ${cell("GMV / Đơn / AOV", `${money(r.gmv || 0)} · ${Number(r.orders || 0).toLocaleString("vi-VN")} đơn · ${money(r.aov || (r.orders ? Math.round(r.gmv / r.orders) : 0))}`)}
+              ${cell("View / Add to cart / Bình luận", `${Number(r.view || 0).toLocaleString("vi-VN")} · ${Number(r.atc || 0).toLocaleString("vi-VN")} · ${Number(r.comments || 0).toLocaleString("vi-VN")}`)}
+              ${cell("Xu / CTR / CO / Xem TB / Minigame", `${Number(r.coins || 0).toLocaleString("vi-VN")} · ${escapeHtml(r.ctr || "-")} · ${escapeHtml(r.co || "-")} · ${escapeHtml(r.avgWatch || "-")} · ${money(r.minigameCost || 0)}`)}
+              ${s.shopeeLiveUrl || s.shopeeLiveId ? cell("Live ID / Link", escapeHtml(s.shopeeLiveUrl || s.shopeeLiveId)) : ""}
+              ${r.note ? cell("Ghi chú", escapeHtml(r.note)) : ""}
+            </tbody></table></div>
+            <div class="actions">
+              <button class="green" onclick="approveSupplement('${s.id}')">Duyệt & tính vào báo cáo</button>
+              <button class="red" onclick="rejectSupplement('${s.id}')">Từ chối</button>
+            </div>
+          </div>`;
+      };
+      return `
+        <div class="section-head" style="margin-top:0"><div><h2>Báo cáo ca live bổ sung chờ duyệt</h2><p>Nhân viên tự bổ sung ca live còn thiếu. Duyệt thì ca mới được tính vào giờ live, GMV và KPI. Lead Live chỉ duyệt shop mình phụ trách, không tự duyệt báo cáo của chính mình.</p></div></div>
+        ${pending.length ? pending.map(card).join("") : `<div class="empty">Không có báo cáo bổ sung nào đang chờ duyệt.</div>`}
+        ${reviewed.length ? `<div class="section-head"><div><h2>Báo cáo bổ sung đã xử lý</h2><p>30 ca gần nhất.</p></div></div>${reviewed.map(s=>`<div class="card" style="margin-bottom:10px"><b>${escapeHtml(shiftLabel(s))}</b><div class="meta">${escapeHtml(s.supplement.requestedByName || "-")} · ${approvalRequestBadge(s.supplement.status)} · Xử lý bởi ${escapeHtml(s.supplement.reviewedByName || "-")} ${escapeHtml(s.supplement.reviewedAt || "")}${s.supplement.rejectReason ? ` · Lý do: ${escapeHtml(s.supplement.rejectReason)}` : ""}</div></div>`).join("")}` : ""}`;
+    }
+
     function reportActionButton(shift){
       if(!canReport(shift)) return "";
       const manager = canManageShift(shift);
@@ -4192,8 +4347,8 @@
       const reviewed = visibleReportEditRequests("all").filter(r=>r.status !== "pending").slice(0,50);
       const latePending = visibleLateReportRequests("pending");
       const lateReviewed = visibleLateReportRequests("all").filter(r=>r.status !== "pending").slice(0,50);
-      wrap.innerHTML = `
-        <div class="section-head" style="margin-top:0"><div><h2>Yêu cầu mở báo cáo quá hạn 10 giờ</h2><p>Lead Live chỉ duyệt các ca thuộc shop mình phụ trách. Sau khi duyệt, nhân viên sẽ chụp checkout rồi nhập báo cáo.</p></div></div>
+      wrap.innerHTML = renderSupplementApprovals() + `
+        <div class="section-head"><div><h2>Yêu cầu mở báo cáo quá hạn 10 giờ</h2><p>Lead Live chỉ duyệt các ca thuộc shop mình phụ trách. Sau khi duyệt, nhân viên sẽ chụp checkout rồi nhập báo cáo.</p></div></div>
         ${latePending.length ? latePending.map(req=>`
           <div class="card" style="margin-bottom:14px">
             <div class="section-head" style="margin:0 0 12px">
@@ -4415,7 +4570,8 @@
     function renderReports(){
       // Nhân viên chỉ xem ca mình tham gia (host hoặc trợ live); Admin/Lead Live xem theo kênh được phân quyền.
       const personal = isEmployee();
-      const shifts = monthShifts().filter(s=>!personal || isParticipant(s) || isCtvOnly(s));
+      const shifts = monthShifts(true).filter(s=>!personal || isParticipant(s) || isCtvOnly(s));
+      const countedShifts = shifts.filter(isSupplementCounted); // ca bổ sung chờ duyệt / bị từ chối hiện trong bảng nhưng không cộng vào tổng
       if(!shifts.length){
         document.getElementById("reportWrap").innerHTML = `<div class="empty">${personal ? `${monthLabel(activeViewMonth())} bạn chưa có ca live nào theo kênh bán đang chọn.` : `${monthLabel(activeViewMonth())} chưa có ca live theo kênh bán đang chọn.`}</div>`;
         return;
@@ -4423,14 +4579,14 @@
 
       // Ca mình chỉ làm CTV: chỉ có giờ CTV, không tính GMV và các chỉ số khác.
       const ctvOnlyShift = s=>personal && isCtvOnly(s);
-      const reportedShifts = shifts.filter(s=>(s.report || s.shopeeMetrics) && !ctvOnlyShift(s));
+      const reportedShifts = countedShifts.filter(s=>(s.report || s.shopeeMetrics) && !ctvOnlyShift(s));
       // Giờ cá nhân: chỉ tính giờ host nếu mình là host, giờ trợ nếu mình là trợ live, giờ CTV nếu mình là CTV (không cộng giờ của người cùng ca).
       const iAmHost = s=>!personal || s.hostId === currentUser.id;
       const iAmSupport = s=>!personal || s.supportId === currentUser.id;
-      const totalHostMs = shifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportHostMs(s) : 0),0);
-      const totalCtvMs = shifts.reduce((sum,s)=>sum + (personal ? (ctvOnlyShift(s) ? reportCtvMs(s) : 0) : reportCtvMs(s)),0);
-      const hostCtvDeductedMs = shifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportCtvMs(s) : 0),0);
-      const totalSupportMs = shifts.reduce((sum,s)=>sum + (iAmSupport(s) ? shiftSupportMs(s) : 0),0);
+      const totalHostMs = countedShifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportHostMs(s) : 0),0);
+      const totalCtvMs = countedShifts.reduce((sum,s)=>sum + (personal ? (ctvOnlyShift(s) ? reportCtvMs(s) : 0) : reportCtvMs(s)),0);
+      const hostCtvDeductedMs = countedShifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportCtvMs(s) : 0),0);
+      const totalSupportMs = countedShifts.reduce((sum,s)=>sum + (iAmSupport(s) ? shiftSupportMs(s) : 0),0);
       const totalLiveMs = totalHostMs + totalSupportMs + totalCtvMs;
       const totalGMV = reportedShifts.reduce((sum,s)=>sum+Number(effectiveReport(s).gmv||0),0);
       const totalOrders = reportedShifts.reduce((sum,s)=>sum+Number(effectiveReport(s).orders||0),0);
@@ -4552,7 +4708,7 @@
               const isGooby = String(s.shop || "").toLowerCase().includes("gooby");
               return `
                 <tr class="${shiftCampaignInfo(s).className}">
-                  <td>${s.date}<br/><span class="meta">${s.start}-${s.end}</span><br/>${campaignBadgeHtml(s)}</td>
+                  <td>${s.date}<br/><span class="meta">${s.start}-${s.end}</span><br/>${campaignBadgeHtml(s)}${s.supplement ? `<br/><span class="badge yellow">Bổ sung</span>` : ""}</td>
                   <td><span class="badge purple">${s.shop || "Khác"}</span></td>
                   <td><strong>${s.hostName}</strong></td>
                   <td>${supportNameLabel(s)}</td>
@@ -4575,7 +4731,7 @@
                   <td>${Number(r.comments || 0).toLocaleString("vi-VN")}</td>
                   <td>${r.avgWatch || "-"}</td>
                   <td>${s.reportCheckoutPhoto ? `<span class="badge green">Đã chụp</span><br/><span class="meta">${escapeHtml(s.reportCheckoutByName || "-")} · ${escapeHtml(s.reportCheckoutTime || "-")}</span>${(isAdmin() || isLeadLive()) ? `<br/><button class="small secondary" onclick="openReportCheckoutPhoto('${s.id}')">Xem ảnh</button>` : ""}` : `<span class="badge gray">Chụp khi nhập báo cáo</span>`}</td>
-                  <td><span class="badge ${st.color}">${st.label}</span>${pendingReq ? `<br/><span class="badge yellow" style="margin-top:6px">Chờ duyệt sửa báo cáo</span>` : ""}</td>
+                  <td><span class="badge ${st.color}">${st.label}</span>${s.supplement?.status === "rejected" && s.supplement.rejectReason ? `<br/><span class="meta">Lý do: ${escapeHtml(s.supplement.rejectReason)}</span>` : ""}${pendingReq ? `<br/><span class="badge yellow" style="margin-top:6px">Chờ duyệt sửa báo cáo</span>` : ""}</td>
                   <td>
                     ${reportActionButton(s)}
                     <button class="small secondary" onclick="openHistoryForShift('${s.id}')">Lịch sử</button>
@@ -4592,7 +4748,14 @@
     }
 
     function openModal(mid){ document.getElementById(mid).classList.add("active"); }
-    function closeModal(mid){ document.getElementById(mid).classList.remove("active"); }
+    function closeModal(mid){
+      document.getElementById(mid).classList.remove("active");
+      if(mid === "reportModal") discardSupplementDrafts();
+    }
+    // Ca bổ sung đang nhập dở (chưa gửi báo cáo) chỉ nằm trong bộ nhớ, đóng form thì bỏ.
+    function discardSupplementDrafts(){
+      if(db?.shifts?.some(s=>s.supplement?.status === "draft" && !s.report)) db.shifts = db.shifts.filter(s=>!(s.supplement?.status === "draft" && !s.report));
+    }
 
     function accountOptions(roleFilter, selectedId="", opts={}){
       const currentShop = document.getElementById("shiftShop")?.value || "";
@@ -4976,25 +5139,7 @@
       document.getElementById("checkinNoShopee").checked = false;
       document.getElementById("checkinLiveRequired").hidden = role !== "host" || !!s.shopeeLiveId;
       document.getElementById("checkinNote").value = "";
-      capturedPhoto = "";
-
-      const canvas = document.getElementById("cameraCanvas");
-      const ctx = canvas.getContext("2d");
-      canvas.width = 640; canvas.height = 480;
-      ctx.fillStyle = "#f3f4f6"; ctx.fillRect(0,0,canvas.width,canvas.height);
-      ctx.fillStyle = "#667085"; ctx.font = "20px Arial"; ctx.fillText("Chưa chụp ảnh", 240, 240);
-
       openModal("checkinModal");
-      await startCamera();
-    }
-    async function startCamera(){
-      stopCamera();
-      try{
-        cameraStream = await navigator.mediaDevices.getUserMedia({video:true,audio:false});
-        document.getElementById("cameraVideo").srcObject = cameraStream;
-      }catch(e){
-        toast("Không mở được camera. Hãy kiểm tra quyền camera của trình duyệt.");
-      }
     }
     function stopCamera(){
       if(cameraStream){
@@ -5006,14 +5151,6 @@
       stopCamera();
       closeModal("checkinModal");
     }
-    function capturePhoto(){
-      const video = document.getElementById("cameraVideo");
-      const canvas = document.getElementById("cameraCanvas");
-      try{
-        capturedPhoto = scaledCanvasSnapshot(video,canvas,"Bắt đầu live: ");
-        toast("Đã chụp ảnh check-in");
-      }catch(e){ toast(e?.message || "Camera chưa sẵn sàng"); }
-    }
     async function confirmCheckin(){
       const shiftId = document.getElementById("checkinShiftId").value;
       const role = document.getElementById("checkinRole").value;
@@ -5021,7 +5158,6 @@
       if(!s) return toast("Không tìm thấy ca live");
       if(!canManageShift(s) && userRoleInShift(s)!==role) return toast("Bạn không có quyền check-in vị trí này");
       if(!canCheckin(s,role)) return toast("Vị trí này đã check-in hoặc không còn hợp lệ");
-      if(!capturedPhoto) return toast("Bạn cần chụp ảnh trước");
       const liveInput = cleanShopeeLiveUrl(document.getElementById("checkinShopeeLiveUrl").value);
       const liveId = parseShopeeLiveId(liveInput);
       if(liveInput && !liveId) return toast("Link live Shopee chưa hợp lệ, chưa tách được Live ID");
@@ -5032,8 +5168,7 @@
       const actionKey = `checkin:${shiftId}:${role}`;
       if(!beginAction(actionKey)) return;
       try{
-        toast(cloudReady ? "Đang tải ảnh check-in lên cloud..." : "Đang lưu check-in...");
-        const photoUrl = await uploadCheckinPhotoToCloud(shiftId, role, capturedPhoto);
+        toast("Đang lưu...");
         s = db.shifts.find(x=>x.id===shiftId);
         if(!s) throw new Error("Ca live đã bị xóa trên thiết bị khác");
         if(!canManageShift(s) && userRoleInShift(s)!==role) throw new Error("Quyền check-in đã thay đổi");
@@ -5041,8 +5176,7 @@
         const item = s[role];
         item.checkinTs = nowTs();
         item.checkinTime = nowText();
-        item.photo = photoUrl;
-        item.photoStorageMode = /^data:/i.test(photoUrl) ? "compressed_fallback" : "cloud_photo";
+        item.photo = "";
         if(liveInput){
           s.shopeeLiveUrl = liveInput;
           s.shopeeLiveId = liveId;
@@ -5059,15 +5193,14 @@
           module:"employee_input",
           action:`Nhân viên check-in ${roleNameInShift(role)}`,
           shift:s,
-          after:{role, checkinTime:item.checkinTime, checkinNote:item.checkinNote, photoSaved:item.photo ? "Có" : "Không", shopeeLiveId:s.shopeeLiveId || ""},
+          after:{role, checkinTime:item.checkinTime, checkinNote:item.checkinNote, photoSaved:"Không cần", shopeeLiveId:s.shopeeLiveId || ""},
           details:{role, checkinTime:item.checkinTime, hasNote:!!item.checkinNote, hasPhoto:!!item.photo, shopeeLiveId:s.shopeeLiveId || ""},
           employeeInput:true
         });
         const result = await saveDB({immediate:true});
         closeCheckinModal();
         renderContent();
-        const fallbackText = item.photoStorageMode === "compressed_fallback" ? "Đã check-in; ảnh đang lưu bằng bản nén dự phòng" : "Đã bắt đầu live và tính giờ theo thời gian thực";
-        toast(result.ok && !result.localOnly ? fallbackText : (localSnapshotSaved ? "Đã lưu trên máy; đang chờ đồng bộ cloud" : "Chưa lưu được dữ liệu. Vui lòng giữ trang mở và thử lại"));
+        toast(result.ok && !result.localOnly ? "Đã bắt đầu live và tính giờ theo thời gian thực" : (localSnapshotSaved ? "Đã lưu trên máy; đang chờ đồng bộ cloud" : "Chưa lưu được dữ liệu. Vui lòng giữ trang mở và thử lại"));
       }catch(e){
         console.error("Không check-in được",e);
         toast(e?.message || "Không check-in được");
@@ -5255,8 +5388,12 @@
       if(submitBtn){
         submitBtn.textContent = s.report && !canManageReport ? "Gửi yêu cầu sửa báo cáo" : "Lưu báo cáo sau live";
       }
+      if(s.supplement?.status === "draft"){
+        if(notice){ notice.classList.remove("hidden"); notice.innerHTML = "Đây là <b>báo cáo bổ sung ca live thiếu</b>. Sau khi gửi, Admin/Lead Live phụ trách shop sẽ duyệt; được duyệt mới tính vào giờ live và GMV của bạn."; }
+        if(submitBtn) submitBtn.textContent = "Gửi báo cáo bổ sung chờ duyệt";
+      }
       const saved = pendingReq?.after || s.report || null;
-      const manual = saved ? !!saved.manualMetrics : shiftSharesLiveSession(s);
+      const manual = saved ? !!saved.manualMetrics : (!!s.supplement || shiftSharesLiveSession(s));
       document.getElementById("reportManualMetrics").checked = manual;
       const r = pendingReq?.after || effectiveReport(s, manual) || {};
       fillReportMetricFields(reportMetricSource(s, manual));
@@ -5984,7 +6121,7 @@
       if(!beginAction(actionKey)) return;
       try{
       const oldReport = cloneData(s.report);
-      if(!oldReport && !s.reportCheckoutPhoto) return toast("Bạn cần chụp ảnh checkout trước khi lưu báo cáo");
+      if(!oldReport && !s.reportCheckoutPhoto && !s.supplement) return toast("Bạn cần chụp ảnh checkout trước khi lưu báo cáo");
       if(!oldReport && !canEmployeeEnterInitialReport(s)) return toast("Báo cáo đã quá hạn 10 giờ và chưa được Lead Live mở khóa");
       const hasCtv = document.getElementById("reportHasCtv").checked;
       const ctvId = document.getElementById("reportCtvId").value;
@@ -6068,6 +6205,8 @@
 
       newReport.reportNoteId = oldReport?.reportNoteId || "";
       s.report = newReport;
+      const isSupplementSubmit = s.supplement?.status === "draft";
+      if(isSupplementSubmit){ s.supplement.status = "pending"; s.supplement.submittedAt = nowText(); s.supplement.submittedTs = nowTs(); }
       const lateAccess = (db.lateReportRequests || []).find(r=>r.shiftId === s.id && r.requestedById === currentUser.id && r.status === "approved" && !r.consumed);
       if(lateAccess){ lateAccess.consumed = true; lateAccess.consumedAt = nowText(); lateAccess.consumedTs = nowTs(); }
       recordDatabaseEvent({
@@ -6106,7 +6245,7 @@
       const result = await saveDB({immediate:true});
       closeModal("reportModal");
       renderContent();
-      toast(result.ok || result.localOnly ? "Đã lưu báo cáo sau live" : "Đã lưu trên máy; cloud đang tự đồng bộ lại");
+      toast(isSupplementSubmit ? (result.ok || result.localOnly ? "Đã gửi báo cáo bổ sung, chờ Admin/Lead Live duyệt" : "Đã lưu trên máy; cloud đang tự đồng bộ lại") : (result.ok || result.localOnly ? "Đã lưu báo cáo sau live" : "Đã lưu trên máy; cloud đang tự đồng bộ lại"));
       }catch(e){
         console.error("Không lưu được báo cáo",e);
         toast(e?.message || "Không lưu được báo cáo");
