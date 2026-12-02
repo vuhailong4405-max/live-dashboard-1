@@ -1230,6 +1230,7 @@
       </div>
       <input type="hidden" id="checkinShiftId">
       <input type="hidden" id="checkinRole">
+      <input type="hidden" id="checkinWithSupport">
       <div class="warning-note">
         Sau khi bấm bắt đầu, ca live sẽ chuyển sang <b>đang hoạt động</b> và bắt đầu tính thời gian theo thời gian thực cho đúng người bắt đầu live. Không cần chụp ảnh khi bắt đầu; ảnh chỉ chụp khi checkout lúc báo cáo.
       </div>
@@ -2339,8 +2340,9 @@
     function wasPastSupport(shift, accountId){ return !!accountId && (shift?.supportPast || []).some(p=>p.id === accountId); }
     function supportPastMs(shift, accountId=""){
       return (shift?.supportPast || []).filter(p=>!accountId || p.id === accountId)
-        .reduce((sum,p)=>sum + Math.max(0, Number(p.endTs || 0) - Number(p.checkinTs || 0)),0);
+        .reduce((sum,p)=>sum + pastSupportMs(p),0);
     }
+    function pastSupportMs(p){ return p.ms !== undefined ? Math.max(0, Number(p.ms || 0)) : Math.max(0, Number(p.endTs || 0) - Number(p.checkinTs || 0)); }
     // Có thể vào thay: trợ live hiện tại đã check-in và đã out, chưa có người nào out trước đó.
     function supportHandoverOpen(shift){
       return !!(shift?.supportId && shift.support?.checkinTs && shift.support?.endTs && (shift.supportPast || []).length < 1);
@@ -2349,7 +2351,7 @@
     function takeSupportSlot(shift, account){
       if(shift.supportId && shift.support?.checkinTs){
         const old = shift.support;
-        shift.supportPast = [...(shift.supportPast || []), {id:shift.supportId, name:shift.supportName, checkinTs:old.checkinTs, checkinTime:old.checkinTime || "", endTs:old.endTs, endTime:old.endTime || "", checkinNote:old.checkinNote || "", endNote:old.endNote || ""}];
+        shift.supportPast = [...(shift.supportPast || []), {id:shift.supportId, name:shift.supportName, ms:roleEffectiveMs(shift,"support"), checkinTs:old.checkinTs, checkinTime:old.checkinTime || "", endTs:old.endTs, endTime:old.endTime || "", checkinNote:old.checkinNote || "", endNote:old.endNote || ""}];
       }
       const live = !!(shift.host?.checkinTs && !shift.host?.endTs);
       shift.supportId = account.id;
@@ -2376,6 +2378,9 @@
       return "";
     }
     function roleNameInShift(role){ return role === "host" ? "Host live" : "Trợ live"; }
+    // Tên nút vào ca: host vào ca / LA vào ca; host có LA đã đăng ký thì thêm nút "Host và LA vào ca" (LA lấy cùng giờ với host).
+    function checkinLabel(role){ return role === "host" ? "Host vào ca" : "LA vào ca"; }
+    function canCheckinBoth(shift){ return !!(shift?.supportId && shift.support && !shift.support.checkinTs && canCheckin(shift,"host")); }
 
     function shiftScheduledRangeMs(shift){
       const start = Date.parse(`${shift?.date || ""}T${shift?.start || "00:00"}:00+07:00`);
@@ -2573,7 +2578,19 @@
       const hostMs = actualMs(shift.host);
       const supportMs = hasSupport ? actualMs(shift.support) : 0;
       if(role === "host") return hostMs || (hasSupport ? supportMs : 0);
-      if(role === "support") return hasSupport ? (supportMs || hostMs) : 0;
+      if(role === "support"){
+        if(!hasSupport) return 0;
+        // Host và LA vào ca cùng nhau: cùng thông số với host (giờ phát thật trên Shopee nếu có), dừng ở lúc LA out hoặc host kết thúc.
+        if(shift.support?.withHost && shift.support.checkinTs){
+          const supportEnd = Number(shift.support.endTs || 0);
+          const range = shopeeLiveRange(shift, manual ?? shiftUsesManualMetrics(shift));
+          if(range){ const end = supportEnd ? Math.min(supportEnd, range.end) : range.end; return Math.max(0, end - range.start); }
+          const hostEnd = Number(shift.host?.endTs || 0);
+          const end = supportEnd ? (hostEnd ? Math.min(supportEnd, hostEnd) : supportEnd) : (hostEnd || nowTs());
+          return Math.max(0, end - shift.support.checkinTs);
+        }
+        return supportMs;
+      }
       return 0;
     }
 
@@ -3301,7 +3318,7 @@
         return isOpenShiftForSupport(shift) && !supportOpenShiftReason(shift)
           ? `<button class="green" onclick="joinShiftAsSupport('${shift.id}')">${supportHandoverOpen(shift) ? "+ Tham gia thay trợ live" : "+ Tham gia trợ live"}</button>` : "";
       }
-      if(canCheckin(shift,role)) return `<button class="green" onclick="openCheckinModal('${shift.id}','${role}')">Check-in ${roleNameInShift(role)}</button>`;
+      if(canCheckin(shift,role)) return (role === "host" && canCheckinBoth(shift) ? `<button class="green" onclick="openCheckinModal('${shift.id}','host',true)">Host và LA vào ca</button> ` : "") + `<button class="green" onclick="openCheckinModal('${shift.id}','${role}')">${checkinLabel(role)}</button>`;
       if(canEndLive(shift,role)) return `<button class="red" onclick="openEndModal('${shift.id}','${role}')">${role === "support" ? "Out ca live" : "Kết thúc " + roleNameInShift(role)}</button>`;
       return reportActionButton(shift).replace(/class="small /,'class="');
     }
@@ -3335,7 +3352,7 @@
         const r = sessionMetrics || effectiveReport(liveShift);
         const sessionLabel = sessionMetrics ? " cả phiên" : "";
         const endBtn = canEndLive(liveShift,liveRole) ? `<button class="red" onclick="openEndModal('${liveShift.id}','${liveRole}')">${liveRole === "support" ? "Out ca live" : "Kết thúc " + roleNameInShift(liveRole)}</button>` : "";
-        const checkinBtn = canCheckin(liveShift,liveRole) ? `<button onclick="openCheckinModal('${liveShift.id}','${liveRole}')">Check-in ${roleNameInShift(liveRole)}</button>` : "";
+        const checkinBtn = canCheckin(liveShift,liveRole) ? (liveRole === "host" && canCheckinBoth(liveShift) ? `<button onclick="openCheckinModal('${liveShift.id}','host',true)">Host và LA vào ca</button>` : "") + `<button onclick="openCheckinModal('${liveShift.id}','${liveRole}')">${checkinLabel(liveRole)}</button>` : "";
         liveNow = `
           <section class="live-now" aria-label="Ca đang live">
             <div class="live-now-top">
@@ -3429,13 +3446,14 @@
         }
       }
       if((canManageShift(shift) || myRole === "host") && canCheckin(shift,"host")){
-        roleActions.push(`<button class="small green" onclick="openCheckinModal('${shift.id}','host')">Host check-in</button>`);
+        if(canCheckinBoth(shift)) roleActions.push(`<button class="small green" onclick="openCheckinModal('${shift.id}','host',true)">Host và LA vào ca</button>`);
+        roleActions.push(`<button class="small green" onclick="openCheckinModal('${shift.id}','host')">Host vào ca</button>`);
       }
       if((canManageShift(shift) || myRole === "host") && canEndLive(shift,"host")){
         roleActions.push(`<button class="small red" onclick="openEndModal('${shift.id}','host')">Kết thúc host live</button>`);
       }
       if(hasSupport && (canManageShift(shift) || myRole === "support") && canCheckin(shift,"support")){
-        roleActions.push(`<button class="small green" onclick="openCheckinModal('${shift.id}','support')">Trợ live check-in</button>`);
+        roleActions.push(`<button class="small green" onclick="openCheckinModal('${shift.id}','support')">LA vào ca</button>`);
       }
       if(hasSupport && (canManageShift(shift) || myRole === "support") && canEndLive(shift,"support")){
         roleActions.push(`<button class="small red" onclick="openEndModal('${shift.id}','support')">Out ca live (trợ live)</button>`);
@@ -3819,7 +3837,7 @@
     }
     function supportBreakdownHtml(shift){
       if(!(shift.supportPast || []).length) return "";
-      const rows = [...shift.supportPast.map(p=>[p.name, Math.max(0, Number(p.endTs || 0) - Number(p.checkinTs || 0))]), [shift.supportName, currentSupportMs(shift)]];
+      const rows = [...shift.supportPast.map(p=>[p.name, pastSupportMs(p)]), [shift.supportName, currentSupportMs(shift)]];
       return rows.map(([n,ms])=>`<br/><span class="meta">${escapeHtml(n || "-")}: ${formatDuration(ms)}</span>`).join("");
     }
 
@@ -5180,7 +5198,7 @@
 Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo cáo. Bản trước khi xóa vẫn ghi trong nhật ký hoạt động. Không hoàn tác được từ giao diện.`);
     }
 
-    async function openCheckinModal(shiftId, role){
+    async function openCheckinModal(shiftId, role, withSupport=false){
       const s = db.shifts.find(x=>x.id===shiftId);
       if(!s) return;
       if(!canManageShift(s) && userRoleInShift(s)!==role) return toast("Bạn không có quyền check-in vị trí này");
@@ -5188,7 +5206,9 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
 
       document.getElementById("checkinShiftId").value = shiftId;
       document.getElementById("checkinRole").value = role;
-      document.getElementById("checkinMeta").textContent = `${roleNameInShift(role)} · ${role==="host"?s.hostName:supportNameLabel(s)} · ${s.date} · ${s.start}-${s.end}`;
+      const both = withSupport && role === "host" && canCheckinBoth(s);
+      document.getElementById("checkinWithSupport").value = both ? "1" : "";
+      document.getElementById("checkinMeta").textContent = (both ? `Host và LA vào ca · ${s.hostName} + ${supportNameLabel(s)}` : `${checkinLabel(role)} · ${role==="host"?s.hostName:supportNameLabel(s)}`) + ` · ${s.date} · ${s.start}-${s.end}`;
       document.getElementById("checkinShopeeLiveUrl").value = s.shopeeLiveUrl || s.shopeeLiveId || "";
       document.getElementById("checkinNoShopee").checked = false;
       document.getElementById("checkinLiveRequired").hidden = role !== "host" || !!s.shopeeLiveId;
@@ -5231,6 +5251,13 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
         item.checkinTs = nowTs();
         item.checkinTime = nowText();
         item.photo = "";
+        // "Host và LA vào ca": LA vào cùng lúc, giờ LA lấy theo thông số của host (kết thúc khi LA out hoặc khi host kết thúc).
+        const withSupport = role === "host" && document.getElementById("checkinWithSupport").value === "1" && s.supportId && s.support && !s.support.checkinTs;
+        if(withSupport){
+          s.support.checkinTs = item.checkinTs;
+          s.support.checkinTime = item.checkinTime;
+          s.support.withHost = true;
+        }
         if(liveInput){
           s.shopeeLiveUrl = liveInput;
           s.shopeeLiveId = liveId;
@@ -5245,7 +5272,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
         }
         recordDatabaseEvent({
           module:"employee_input",
-          action:`Nhân viên check-in ${roleNameInShift(role)}`,
+          action:withSupport ? "Host và LA vào ca" : `Nhân viên check-in ${roleNameInShift(role)}`,
           shift:s,
           after:{role, checkinTime:item.checkinTime, checkinNote:item.checkinNote, photoSaved:"Không cần", shopeeLiveId:s.shopeeLiveId || ""},
           details:{role, checkinTime:item.checkinTime, hasNote:!!item.checkinNote, hasPhoto:!!item.photo, shopeeLiveId:s.shopeeLiveId || ""},
@@ -5311,6 +5338,10 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
         const item = s[role];
         item.endTs = nowTs();
         item.endTime = nowText();
+        if(role === "host" && s.support?.withHost && s.support.checkinTs && !s.support.endTs){
+          s.support.endTs = item.endTs;
+          s.support.endTime = item.endTime;
+        }
         item.endNote = document.getElementById("endNote").value.trim();
         if(item.endNote){
           db.notes.push({
