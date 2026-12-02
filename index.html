@@ -3320,7 +3320,8 @@
       }
       if(canCheckin(shift,role)) return (role === "host" && canCheckinBoth(shift) ? `<button class="green" onclick="openCheckinModal('${shift.id}','host',true)">Host và LA vào ca</button> ` : "") + `<button class="green" onclick="openCheckinModal('${shift.id}','${role}')">${checkinLabel(role)}</button>`;
       if(canEndLive(shift,role)) return `<button class="red" onclick="openEndModal('${shift.id}','${role}')">${role === "support" ? "Out ca live" : "Kết thúc " + roleNameInShift(role)}</button>`;
-      return reportActionButton(shift).replace(/class="small /,'class="');
+      const auto = shift.endedByShopee ? `<div class="muted" style="font-size:12px;margin-bottom:4px">Ca tự kết thúc vì phiên Shopee đã dừng (${escapeHtml(shift.endedByShopee.at || "")}). Hãy chụp ảnh checkout và báo cáo.</div>` : "";
+      return auto + reportActionButton(shift).replace(/class="small /,'class="');
     }
     function renderMyShift(){
       if(isAdmin() || isLeadLive()) return;
@@ -5299,6 +5300,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
       document.getElementById("endRole").value = role;
       document.getElementById("endMeta").textContent = `${roleNameInShift(role)} · ${role==="host"?s.hostName:supportNameLabel(s)}`;
       document.getElementById("endDurationText").innerHTML = `Thời gian đang tính: <b>${formatDuration(actualMs(s[role]))}</b>. Sau khi xác nhận sẽ chốt thời gian; ảnh checkout sẽ chụp khi bấm Nhập báo cáo.`;
+      if(role === "host" && s.supportId && s.support?.checkinTs && !s.support.endTs) document.getElementById("endDurationText").innerHTML += "<br>Trợ live (LA) đang live sẽ <b>tự out</b> cùng lúc và ca live kết thúc toàn bộ.";
       if(role === "support") document.getElementById("endDurationText").innerHTML += "<br>Bạn sẽ <b>out khỏi ca live</b>: giờ của bạn được chốt, ca vẫn tiếp tục với host và có thể có một trợ live khác tham gia thay (tối đa 2 trợ live mỗi ca).";
       document.getElementById("endNote").value = "";
       openModal("endModal");
@@ -5338,7 +5340,8 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
         const item = s[role];
         item.endTs = nowTs();
         item.endTime = nowText();
-        if(role === "host" && s.support?.withHost && s.support.checkinTs && !s.support.endTs){
+        // Host kết thúc = kết thúc cả ca: LA đang live (vào ca kiểu nào cũng vậy) tự out đúng lúc host kết thúc.
+        if(role === "host" && s.support?.checkinTs && !s.support.endTs){
           s.support.endTs = item.endTs;
           s.support.endTime = item.endTime;
         }

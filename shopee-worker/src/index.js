@@ -28,7 +28,7 @@
  *   DASHBOARD_ALLOWED_ORIGIN=*
  */
 
-const WORKER_VERSION = "V40.5 live-time";
+const WORKER_VERSION = "V40.6 auto-end";
 const AUTH_PARTNER_PATH = "/api/v2/shop/auth_partner";
 const TOKEN_GET_PATH = "/api/v2/auth/token/get";
 const TOKEN_REFRESH_PATH = "/api/v2/auth/access_token/get";
@@ -593,6 +593,12 @@ async function casPatchShiftMetrics(env, shiftId, mutator) {
       updatedAtText: nowTextVN(),
       updatedBy: "Shopee Live Worker V38"
     };
+    // V40.6: ca tự kết thúc theo Shopee -> ghi cả giờ out của host/LA (CAS theo updateTime nên không đè dữ liệu web mới hơn).
+    if (shift.endedByShopee && !current.shift?.endedByShopee) {
+      fields["shift.host"] = shift.host || {};
+      if (shift.support) fields["shift.support"] = shift.support;
+      fields["shift.endedByShopee"] = shift.endedByShopee;
+    }
     try {
       await patchFirestoreFields(env, shiftDocPath(env, shiftId), fields, current.updateTime);
       return { shift, result, mode:"sharded" };
@@ -642,12 +648,31 @@ async function syncOneActiveShift(env, shiftId) {
         const endedOnShopee = /not ongoing/i.test(e.message) && !Number(m.liveEndTs || 0) && Number(m.syncedAtTs || 0);
         shift.shopeeLiveMetrics = { ...m, lastAttemptError:e.message, lastAttemptAt:nowTextVN(), lastAttemptAtTs:Date.now(),
           ...(endedOnShopee ? { liveEndTs:Math.floor(Number(m.syncedAtTs) / 1000), liveEndSource:"last_live_snapshot" } : {}) };
+        // V40.6: phiên Shopee đã dừng thì ca trên web tự kết thúc (host + LA đang live) -> chuyển sang checkout và báo cáo.
+        if (/not ongoing/i.test(e.message)) endShiftFromShopee(shift, Number(shift.shopeeLiveMetrics.liveEndTs || 0) * 1000);
       } else {
         shift.shopeeLiveMetrics = { source:"shopee_get_session_metric", dataMode:"live_session_metric", channel:shift.shop, live_id:String(shift.shopeeLiveId||""), session_id:String(shift.shopeeLiveId||""), lastError:e.message, lastAttemptError:e.message, syncedAt:nowTextVN(), syncedAtTs:Date.now(), capturedWhileLive:false, finalized:false };
       }
       return {failed:true,error:e.message};
     });
   }
+}
+
+// Phiên Shopee đã dừng: kết thúc host và LA còn đang live đúng lúc Shopee dừng (không vượt quá hiện tại).
+function endShiftFromShopee(shift, liveEndMs) {
+  if (!liveEndMs) return false;
+  let ended = false;
+  for (const role of ["host", "support"]) {
+    const it = shift?.[role];
+    if (!it || !it.checkinTs || it.endTs) continue;
+    const ts = Math.min(Date.now(), Math.max(Number(it.checkinTs), liveEndMs));
+    it.endTs = ts;
+    it.endTime = new Date(ts).toLocaleString("vi-VN", { timeZone: "Asia/Ho_Chi_Minh", hour: "2-digit", minute: "2-digit", second: "2-digit", day: "2-digit", month: "2-digit", year: "numeric" });
+    it.endNote = it.endNote || "Tự kết thúc theo Shopee: phiên live đã dừng";
+    ended = true;
+  }
+  if (ended) shift.endedByShopee = { ts: Date.now(), at: nowTextVN(), liveEndTs: Math.floor(liveEndMs / 1000) };
+  return ended;
 }
 
 async function finalizeOneShift(env, shiftId) {
