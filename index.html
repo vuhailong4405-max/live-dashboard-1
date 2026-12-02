@@ -2316,6 +2316,11 @@
     function isParticipant(shift){
       return currentUser && (shift.hostId === currentUser.id || shift.supportId === currentUser.id);
     }
+    // Người chỉ làm cộng tác viên (CTV) trong báo cáo của ca, không phải host hay trợ live: chỉ được tính giờ live CTV.
+    function isCtvOnly(shift, account=currentUser){
+      const r = shift?.report;
+      return !!(account && r?.ctvEnabled && r.ctvId === account.id && shift.hostId !== account.id && shift.supportId !== account.id);
+    }
     function userRoleInShift(shift){
       if(!currentUser) return "";
       if(shift.hostId === currentUser.id) return "host";
@@ -3777,6 +3782,7 @@
       return shifts.reduce((sum,s)=>{
         if(s.hostId === accountId) return sum + shiftHostMs(s);
         if(s.supportId === accountId) return sum + shiftSupportMs(s);
+        if(s.report?.ctvEnabled && s.report.ctvId === accountId) return sum + reportCtvMs(s);
         return sum;
       },0);
     }
@@ -4409,18 +4415,21 @@
     function renderReports(){
       // Nhân viên chỉ xem ca mình tham gia (host hoặc trợ live); Admin/Lead Live xem theo kênh được phân quyền.
       const personal = isEmployee();
-      const shifts = monthShifts().filter(s=>!personal || isParticipant(s));
+      const shifts = monthShifts().filter(s=>!personal || isParticipant(s) || isCtvOnly(s));
       if(!shifts.length){
         document.getElementById("reportWrap").innerHTML = `<div class="empty">${personal ? `${monthLabel(activeViewMonth())} bạn chưa có ca live nào theo kênh bán đang chọn.` : `${monthLabel(activeViewMonth())} chưa có ca live theo kênh bán đang chọn.`}</div>`;
         return;
       }
 
-      const reportedShifts = shifts.filter(s=>s.report || s.shopeeMetrics);
-      // Giờ cá nhân: chỉ tính giờ host nếu mình là host, giờ trợ nếu mình là trợ live (không cộng giờ của người cùng ca).
+      // Ca mình chỉ làm CTV: chỉ có giờ CTV, không tính GMV và các chỉ số khác.
+      const ctvOnlyShift = s=>personal && isCtvOnly(s);
+      const reportedShifts = shifts.filter(s=>(s.report || s.shopeeMetrics) && !ctvOnlyShift(s));
+      // Giờ cá nhân: chỉ tính giờ host nếu mình là host, giờ trợ nếu mình là trợ live, giờ CTV nếu mình là CTV (không cộng giờ của người cùng ca).
       const iAmHost = s=>!personal || s.hostId === currentUser.id;
       const iAmSupport = s=>!personal || s.supportId === currentUser.id;
       const totalHostMs = shifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportHostMs(s) : 0),0);
-      const totalCtvMs = shifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportCtvMs(s) : 0),0);
+      const totalCtvMs = shifts.reduce((sum,s)=>sum + (personal ? (ctvOnlyShift(s) ? reportCtvMs(s) : 0) : reportCtvMs(s)),0);
+      const hostCtvDeductedMs = shifts.reduce((sum,s)=>sum + (iAmHost(s) ? reportCtvMs(s) : 0),0);
       const totalSupportMs = shifts.reduce((sum,s)=>sum + (iAmSupport(s) ? shiftSupportMs(s) : 0),0);
       const totalLiveMs = totalHostMs + totalSupportMs + totalCtvMs;
       const totalGMV = reportedShifts.reduce((sum,s)=>sum+Number(effectiveReport(s).gmv||0),0);
@@ -4500,7 +4509,7 @@
         <div class="grid stats-grid" style="margin-bottom:16px">
           <div class="card"><div class="stat-title">${personal ? "Ca live của bạn" : "Kênh đang lọc"}</div><div class="stat-value" style="font-size:22px">${selectedChannel === "all" ? "Tất cả" : selectedChannel}</div><div class="stat-note">${shifts.length} ca live${personal ? " bạn tham gia" : ""}</div></div>
           <div class="card"><div class="stat-title">Tổng giờ live</div><div class="stat-value" style="font-size:24px">${formatDuration(totalLiveMs)}</div><div class="stat-note">Host + trợ live + CTV</div></div>
-          <div class="card"><div class="stat-title">Giờ host live</div><div class="stat-value" style="font-size:24px">${formatDuration(totalHostMs)}</div><div class="stat-note">${totalCtvMs ? `Đã trừ ${formatDuration(totalCtvMs)} giờ CTV` : "Tổng thời gian host"}</div></div>
+          <div class="card"><div class="stat-title">Giờ host live</div><div class="stat-value" style="font-size:24px">${formatDuration(totalHostMs)}</div><div class="stat-note">${hostCtvDeductedMs ? `Đã trừ ${formatDuration(hostCtvDeductedMs)} giờ CTV` : "Tổng thời gian host"}</div></div>
           <div class="card"><div class="stat-title">Giờ trợ live</div><div class="stat-value" style="font-size:24px">${formatDuration(totalSupportMs)}</div><div class="stat-note">Tổng thời gian trợ live</div></div>
           <div class="card"><div class="stat-title">Tổng GMV</div><div class="stat-value">${money(totalGMV)}</div><div class="stat-note">Theo kênh đang lọc</div></div>
           <div class="card"><div class="stat-title">Tổng đơn</div><div class="stat-value">${totalOrders.toLocaleString("vi-VN")}</div><div class="stat-note">Theo kênh đang lọc</div></div>
@@ -4521,6 +4530,20 @@
           </thead>
           <tbody>
             ${shifts.map(s=>{
+              if(ctvOnlyShift(s)){
+                return `
+                <tr>
+                  <td>${s.date}<br/><span class="meta">${s.start}-${s.end}</span></td>
+                  <td><span class="badge purple">${s.shop || "Khác"}</span></td>
+                  <td>${escapeHtml(s.hostName || "-")}</td>
+                  <td>-</td><td>-</td>
+                  <td><strong>${formatDuration(reportCtvMs(s))}</strong><br/><span class="meta">Giờ live CTV của bạn</span></td>
+                  <td>-</td>
+                  ${"<td>-</td>".repeat(16)}
+                  <td><span class="badge blue">CTV</span></td>
+                  <td></td>
+                </tr>`;
+              }
               const st = computeShiftStatus(s);
               const r = effectiveReport(s);
               const aov = r.aov || (r.orders ? Math.round(r.gmv / r.orders) : 0);
@@ -5289,7 +5312,7 @@
 
     function fillReportCtvFields(shift, report){
       const candidates = db.accounts
-        .filter(a=>isLiveParticipantAccount(a) && a.id !== shift.hostId)
+        .filter(a=>isLiveParticipantAccount(a) && a.id !== shift.hostId && a.id !== shift.supportId)
         .sort((a,b)=>Number(accountCanHandleShop(b, shift.shop)) - Number(accountCanHandleShop(a, shift.shop)) || a.name.localeCompare(b.name,"vi"));
       const select = document.getElementById("reportCtvId");
       select.innerHTML = `<option value="">Chọn cộng tác viên</option>` + candidates.map(a=>`<option value="${escapeAttr(a.id)}">${escapeHtml(a.name)}${a.shop ? " · " + escapeHtml(a.shop) : ""}</option>`).join("");
@@ -5974,6 +5997,7 @@
       if(hasCtv){
         if(!ctvId) return toast("Chọn cộng tác viên live ca này");
         if(ctvId === s.hostId) return toast("Cộng tác viên phải khác Host của ca");
+        if(s.supportId && ctvId === s.supportId) return toast("Người trợ live (LA) của ca đã được tính giờ từ lúc vào ca, không chọn làm cộng tác viên");
         if(!Number.isInteger(ctvHours) || !Number.isInteger(ctvMinutes) || ctvHours < 0 || ctvMinutes < 0 || ctvMinutes > 59) return toast("Giờ live cộng tác viên: số giờ nguyên và số phút từ 0 đến 59");
         if(!ctvMs) return toast("Nhập giờ live của cộng tác viên");
         if(ctvMs > hostMs) return toast(`Giờ live cộng tác viên không được lớn hơn giờ live của Host (${formatDuration(hostMs)})`);
