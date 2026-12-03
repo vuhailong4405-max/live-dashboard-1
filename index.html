@@ -2986,8 +2986,38 @@
     function canCheckin(shift, role){
       if(!role) return false;
       if(role === "support" && !shift.supportId) return false;
+      // Trợ live chỉ vào ca được sau khi host đã vào ca (và host chưa kết thúc).
+      if(role === "support" && !(shift.host?.checkinTs && !shift.host?.endTs)) return false;
       const item = shift[role];
       return item && !item.checkinTs;
+    }
+    // Host/trợ live đã đăng ký nhưng chưa vào ca thì được hủy để người khác đăng ký/tham gia.
+    function canCancelRegistration(shift, role){
+      if(!shift || !role || shift.report || shift.supplement) return false;
+      if(role === "support" && !shift.supportId) return false;
+      const item = shift[role];
+      return !!item && !item.checkinTs && !item.endTs;
+    }
+    function cancelRegistration(shiftId){
+      const s = db.shifts.find(x=>x.id===shiftId);
+      if(!s) return toast("Không tìm thấy ca live");
+      const role = userRoleInShift(s);
+      if(!canCancelRegistration(s, role)) return toast("Chỉ hủy được khi bạn chưa vào ca");
+      const label = `${s.date} · ${s.start}-${s.end} · ${s.shop}`;
+      if(role === "support"){
+        if(!confirm(`Hủy trợ live ca ${label}? Người khác sẽ tham gia được ca này.`)) return;
+        recordDatabaseEvent({module:"shift", action:"Trợ live hủy đăng ký ca", shift:s, before:{supportId:s.supportId, supportName:s.supportName}, details:{date:s.date, time:`${s.start}-${s.end}`, shop:s.shop}});
+        s.supportId = ""; s.supportName = "Không có";
+        s.support = {checkinTs:null,checkinTime:"",endTs:null,endTime:"",photo:"",checkinNote:"",endNote:""};
+        s.supportJoinedAt = ""; s.supportJoinedTs = 0;
+        saveDB({immediate:true}); renderContent(); return toast("Đã hủy trợ live ca này");
+      }
+      const extra = s.supportId ? `\nTrợ live ${s.supportName} đã đăng ký ca này cũng sẽ bị hủy theo.` : "";
+      if(!confirm(`Hủy host ca ${label}? Ca sẽ bị xóa để người khác đăng ký lại.${extra}`)) return;
+      recordDatabaseEvent({module:"shift", action:"Host hủy đăng ký ca", shift:s, before:cloneData(s), details:{date:s.date, time:`${s.start}-${s.end}`, shop:s.shop}});
+      db.shifts = db.shifts.filter(x=>x.id!==shiftId);
+      db.notes = db.notes.filter(n=>n.shiftId!==shiftId);
+      saveDB({immediate:true}); renderContent(); toast("Đã hủy ca live");
     }
     function canEndLive(shift, role){
       if(!role) return false;
@@ -3282,7 +3312,7 @@
     // Nhóm ca của nhân viên theo việc cần làm, theo thứ tự ưu tiên hiển thị.
     const MY_SHIFT_GROUPS = [
       {key:"live",label:"Đang live",hint:"Nhớ bấm kết thúc khi xuống live"},
-      {key:"today",label:"Hôm nay cần check-in",hint:"Chụp ảnh check-in khi bắt đầu live"},
+      {key:"today",label:"Hôm nay cần check-in",hint:"Bấm vào ca khi bắt đầu live"},
       {key:"report",label:"Chờ nhập báo cáo",hint:"Nhập báo cáo trong 10 giờ sau khi kết thúc"},
       {key:"open",label:"Ca đang cần trợ live",hint:"Bấm tham gia nếu bạn rảnh"},
       {key:"upcoming",label:"Sắp tới",hint:""},
@@ -3318,7 +3348,9 @@
         return isOpenShiftForSupport(shift) && !supportOpenShiftReason(shift)
           ? `<button class="green" onclick="joinShiftAsSupport('${shift.id}')">${supportHandoverOpen(shift) ? "+ Tham gia thay trợ live" : "+ Tham gia trợ live"}</button>` : "";
       }
-      if(canCheckin(shift,role)) return (role === "host" && canCheckinBoth(shift) ? `<button class="green" onclick="openCheckinModal('${shift.id}','host',true)">Host và LA vào ca</button> ` : "") + `<button class="green" onclick="openCheckinModal('${shift.id}','${role}')">${checkinLabel(role)}</button>`;
+      const cancelBtn = canCancelRegistration(shift,role) ? ` <button class="secondary" onclick="cancelRegistration('${shift.id}')">Hủy ca</button>` : "";
+      if(role === "support" && !shift.support?.checkinTs && !shift.host?.checkinTs) return `<div class="muted" style="font-size:12px;margin-bottom:4px">Chờ host vào ca để bắt đầu tính giờ</div>` + cancelBtn;
+      if(canCheckin(shift,role)) return (role === "host" && canCheckinBoth(shift) ? `<button class="green" onclick="openCheckinModal('${shift.id}','host',true)">Host và LA vào ca</button> ` : "") + `<button class="green" onclick="openCheckinModal('${shift.id}','${role}')">${checkinLabel(role)}</button>` + cancelBtn;
       if(canEndLive(shift,role)) return `<button class="red" onclick="openEndModal('${shift.id}','${role}')">${role === "support" ? "Out ca live" : "Kết thúc " + roleNameInShift(role)}</button>`;
       const auto = shift.endedByShopee ? `<div class="muted" style="font-size:12px;margin-bottom:4px">Ca tự kết thúc vì phiên Shopee đã dừng (${escapeHtml(shift.endedByShopee.at || "")}). Hãy chụp ảnh checkout và báo cáo.</div>` : "";
       return auto + reportActionButton(shift).replace(/class="small /,'class="');
@@ -3459,6 +3491,9 @@
       if(hasSupport && (canManageShift(shift) || myRole === "support") && canEndLive(shift,"support")){
         roleActions.push(`<button class="small red" onclick="openEndModal('${shift.id}','support')">Out ca live (trợ live)</button>`);
       }
+      if(myRole && canCancelRegistration(shift,myRole)){
+        roleActions.push(`<button class="small secondary" onclick="cancelRegistration('${shift.id}')">Hủy ca</button>`);
+      }
 
       // Nhân viên: nút thao tác đặt ngay dưới tiêu đề, ẩn các ô chỉ số khi ca chưa bắt đầu.
       const compact = isEmployee();
@@ -3532,8 +3567,8 @@
           <div class="alert-box ${alertColor}">${alertText}${pendingReq ? `<br/><b>Đang có yêu cầu sửa báo cáo chờ Admin/Lead Live duyệt.</b>` : ""}</div>
 
           <div class="meta">
-            Host check-in: ${shift.host.checkinTime || "-"} ${shift.host.photo ? `· <a href="#" onclick="openPhoto('${shift.id}','host');return false;">Xem ảnh</a>` : ""}<br/>
-            Trợ live check-in: ${shift.support.checkinTime || "-"} ${shift.support.photo ? `· <a href="#" onclick="openPhoto('${shift.id}','support');return false;">Xem ảnh</a>` : ""}<br/>
+            Host check-in: ${shift.host.checkinTime || "-"} ${(isAdmin() || isLeadLive()) && shift.host.photo ? `· <a href="#" onclick="openPhoto('${shift.id}','host');return false;">Xem ảnh</a>` : ""}<br/>
+            Trợ live check-in: ${shift.support.checkinTime || "-"} ${(isAdmin() || isLeadLive()) && shift.support.photo ? `· <a href="#" onclick="openPhoto('${shift.id}','support');return false;">Xem ảnh</a>` : ""}<br/>
             Checkout báo cáo: ${shift.reportCheckoutPhoto ? `Đã chụp bởi ${escapeHtml(shift.reportCheckoutByName || "Nhân viên")}` : "Chụp khi bấm Nhập báo cáo"}
             ${(isAdmin() || isLeadLive()) && shift.reportCheckoutPhoto ? ` · <a href="#" onclick="openReportCheckoutPhoto('${shift.id}');return false;">Xem ảnh</a>` : ""}
             ${shiftFinishedTs(shift) && !shift.report ? `<br/>Hạn nhân viên nhập báo cáo: <b>${employeeReportDeadlineText(shift)}</b>` : ""}
