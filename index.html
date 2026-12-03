@@ -553,6 +553,12 @@
 
     /* ---------- Bảng: gọn, dày dữ liệu cho Admin ---------- */
     .table-scroll{overflow:auto;border:1px solid var(--ds-border);border-radius:var(--r-lg);background:var(--ds-surface);box-shadow:var(--sh-1);max-width:100%}
+    /* Bảng báo cáo sau live: có thanh trượt dọc + ngang riêng, tiêu đề cột đứng yên, không phải lướt hết trang để xem KPI bên dưới */
+    .report-scroll{max-height:68vh;overflow:auto}
+    .report-scroll table{min-width:2200px}
+    .live-date-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
+    .live-date-bar input[type=date]{width:auto;min-width:160px}
+    .live-date-bar .chip{cursor:pointer}
     table{width:100%;border-collapse:separate;border-spacing:0;background:var(--ds-surface);border-radius:0;box-shadow:none;overflow:visible}
     .card > table,.card table{border:1px solid var(--ds-border);border-radius:var(--r-md);overflow:hidden}
     th,td{padding:12px 14px;border-bottom:1px solid var(--ds-border);font-size:var(--fs-sm);text-align:left;vertical-align:top}
@@ -847,6 +853,7 @@
             <button class="secondary" onclick="openAccountModal()">+ Tạo tài khoản</button>
           </div>
         </div>
+        <div id="liveDateBar" class="live-date-bar"></div>
         <div id="liveGrid" class="grid live-grid"></div>
       </section>
 
@@ -3305,8 +3312,25 @@
       renderLiveShopeeBoard();
       renderShopeeRealtimeDashboardPanel(dashboardShifts);
 
-      const shifts = dashboardShifts.filter(s=>!s.report).sort((a,b)=>(a.date+a.start).localeCompare(b.date+b.start));
-      document.getElementById("liveGrid").innerHTML = shifts.length ? shifts.map(renderShiftCard).join("") : `<div class="empty">${monthLabel(activeViewMonth())} chưa có ca live cần theo dõi. Ca đã báo cáo nằm ở mục Báo cáo sau live.</div>`;
+      // Chọn ngày: mặc định hôm nay; sang ngày mới thì ca của hôm trước chưa báo cáo phải chọn lại ngày đó để xem.
+      const pickedDate = liveDashboardDate || todayISO();
+      const pending = db.shifts.filter(s=>canViewShift(s) && !s.report && !s.supplement && s.date !== pickedDate && ["ended","active"].includes(computeShiftStatus(s).value));
+      const pendingByDate = {};
+      getChannelFilteredShifts(pending).forEach(s=>{ pendingByDate[s.date] = (pendingByDate[s.date] || 0) + 1; });
+      const pendingDates = Object.keys(pendingByDate).sort().reverse().slice(0,10);
+      const bar = document.getElementById("liveDateBar");
+      if(bar) bar.innerHTML = `
+        <label class="meta" for="liveDateInput">Ngày:</label>
+        <input type="date" id="liveDateInput" value="${pickedDate}" onchange="setLiveDashboardDate(this.value)">
+        <button class="small secondary" onclick="setLiveDashboardDate('')">Hôm nay</button>
+        ${pendingDates.length ? `<span class="meta">Ca chưa báo cáo ở ngày khác:</span>` + pendingDates.map(dt=>`<button class="small secondary chip" onclick="setLiveDashboardDate('${dt}')">${dt.slice(8,10)}/${dt.slice(5,7)} (${pendingByDate[dt]})</button>`).join("") : ""}`;
+      const shifts = getChannelFilteredShifts(db.shifts.filter(s=>canViewShift(s))).filter(s=>!s.report && s.date === pickedDate).sort((a,b)=>(a.date+a.start).localeCompare(b.date+b.start));
+      document.getElementById("liveGrid").innerHTML = shifts.length ? shifts.map(renderShiftCard).join("") : `<div class="empty">Ngày ${pickedDate} chưa có ca live cần theo dõi. Chọn ngày khác để xem ca đã live mà chưa báo cáo; ca đã báo cáo nằm ở mục Báo cáo sau live.</div>`;
+    }
+    let liveDashboardDate = "";
+    function setLiveDashboardDate(value){
+      liveDashboardDate = /^\d{4}-\d{2}-\d{2}$/.test(value || "") && value !== todayISO() ? value : "";
+      renderDashboard();
     }
 
     // Nhóm ca của nhân viên theo việc cần làm, theo thứ tự ưu tiên hiển thị.
@@ -4772,6 +4796,7 @@
           <div class="card"><div class="stat-title">Chi phí Minigame</div><div class="stat-value">${money(totalMinigameCost)}</div><div class="stat-note">Theo các ca đang lọc</div></div>
         </div>
 
+        <div class="table-scroll report-scroll">
         <table>
           <thead>
             <tr>
@@ -4839,6 +4864,7 @@
             }).join("")}
           </tbody>
         </table>
+        </div>
 
         ${personalKpiSection}
         ${adminKpiSection}
