@@ -1033,6 +1033,33 @@
     </div>
   </section>
 
+  <div id="hourAdjustModal" class="modal-backdrop">
+    <div class="modal">
+      <div class="modal-head">
+        <div>
+          <h3>Báo cáo bù giờ</h3>
+          <div class="meta" id="hourAdjustShiftInfo"></div>
+        </div>
+        <button class="close" onclick="closeModal('hourAdjustModal')">×</button>
+      </div>
+      <input type="hidden" id="hourAdjustShiftId" />
+      <label>Thành viên tham gia ca live</label>
+      <div id="hourAdjustPeople" style="display:grid;gap:8px;margin-bottom:12px"></div>
+      <div class="form-grid">
+        <div>
+          <label>Số phút bù (cộng +, trừ -)</label>
+          <input id="hourAdjustMinutes" type="number" step="1" placeholder="Ví dụ 30 hoặc -15" />
+        </div>
+        <div>
+          <label>Lý do (bắt buộc)</label>
+          <input id="hourAdjustReason" type="text" maxlength="200" placeholder="Ví dụ: quên bấm vào ca" />
+        </div>
+      </div>
+      <div class="meta" id="hourAdjustNote" style="margin-top:8px"></div>
+      <div class="actions" style="margin-top:14px"><button class="secondary" onclick="closeModal('hourAdjustModal')">Hủy</button><button id="hourAdjustSubmit" onclick="submitHourAdjust()">Gửi</button></div>
+    </div>
+  </div>
+
   <div id="channelModal" class="modal-backdrop">
     <div class="modal">
       <div class="modal-head">
@@ -2347,7 +2374,7 @@
     function wasPastSupport(shift, accountId){ return !!accountId && (shift?.supportPast || []).some(p=>p.id === accountId); }
     function supportPastMs(shift, accountId=""){
       return (shift?.supportPast || []).filter(p=>!accountId || p.id === accountId)
-        .reduce((sum,p)=>sum + pastSupportMs(p),0);
+        .reduce((sum,p)=>sum + Math.max(0, pastSupportMs(p) + hourAdjustMs(shift,"support",p.id)),0);
     }
     function pastSupportMs(p){ return p.ms !== undefined ? Math.max(0, Number(p.ms || 0)) : Math.max(0, Number(p.endTs || 0) - Number(p.checkinTs || 0)); }
     // Có thể vào thay: trợ live hiện tại đã check-in và đã out, chưa có người nào out trước đó.
@@ -3881,8 +3908,14 @@
     }
 
     // Giờ bù (+/-) đã duyệt: nhân viên đề xuất, Lead/Admin duyệt; Admin/Lead sửa trực tiếp. Lưu trong shift.hourAdjust.
-    function hourAdjustMs(shift, role){
-      return (shift?.hourAdjust || []).reduce((sum,a)=>sum + (a.status === "approved" && a.role === role ? Number(a.minutes || 0) * 60000 : 0),0);
+    // targetId (nếu có) giới hạn bù giờ cho đúng một người; bản ghi cũ không có targetId tính cho người đang giữ vị trí.
+    function hourAdjustMs(shift, role, targetId=""){
+      return (shift?.hourAdjust || []).reduce((sum,a)=>{
+        if(a.status !== "approved" || a.role !== role) return sum;
+        if(targetId && a.targetId && a.targetId !== targetId) return sum;
+        if(!targetId && role === "support" && a.targetId && a.targetId !== shift.supportId) return sum;
+        return sum + Number(a.minutes || 0) * 60000;
+      },0);
     }
     function shiftHostMs(shift){
       return Math.max(0, Number(shift.report?.hostActualMs || roleEffectiveMs(shift,"host")) + hourAdjustMs(shift,"host"));
@@ -4467,12 +4500,12 @@
       if(!currentUser || !s?.report) return false;
       return canManageShift(s) || s.hostId === currentUser.id || s.supportId === currentUser.id;
     }
-    function hourAdjustListHtml(s){
-      const list = s.hourAdjust || [];
+    function hourAdjustListHtml(s, role){
+      const list = (s.hourAdjust || []).filter(a=>a.role === role);
       if(!list.length) return "";
       const label = {pending:"chờ duyệt", approved:"", rejected:"từ chối"};
       const canEdit = (isAdmin() || isLeadLive()) && canManageShift(s);
-      return list.map(a=>`<br/><span class="meta">${a.role === "host" ? "Host" : "LA"} ${hourAdjustText(a.minutes)}${label[a.status] ? " ("+label[a.status]+")" : ""}${a.reason ? " · "+escapeHtml(a.reason) : ""}${canEdit ? ` <a href="#" onclick="removeHourAdjust('${s.id}','${a.id}');return false" title="Xóa">✕</a>` : ""}</span>`).join("");
+      return list.map(a=>`<br/><span class="meta">${escapeHtml(a.targetName || (a.role === "host" ? "Host" : "LA"))} ${hourAdjustText(a.minutes)}${label[a.status] ? " ("+label[a.status]+")" : ""}${a.reason ? " · "+escapeHtml(a.reason) : ""}${canEdit ? ` <a href="#" onclick="removeHourAdjust('${s.id}','${a.id}');return false" title="Xóa">✕</a>` : ""}</span>`).join("");
     }
     function parseAdjustMinutes(text){
       const t = String(text || "").trim().replace(",",".");
@@ -4480,27 +4513,43 @@
       const n = Math.round(Number(t));
       return n && Math.abs(n) <= 24*60 ? n : null;
     }
+    // Những người tham gia ca: host, trợ live hiện tại, trợ live đã out. Nhân viên chỉ chọn được chính mình; Admin/Lead chọn bất kỳ ai.
+    function hourAdjustPeople(s){
+      const list = [{id:s.hostId, name:s.hostName || "Host", role:"host", ms:shiftHostMs(s)}];
+      (s.supportPast || []).forEach(p=>list.push({id:p.id, name:p.name || "Trợ live", role:"support", ms:supportMsFor(s,p.id)}));
+      if(s.supportId) list.push({id:s.supportId, name:s.supportName || "Trợ live", role:"support", ms:supportMsFor(s,s.supportId)});
+      const manager = (isAdmin() || isLeadLive()) && canManageShift(s);
+      return {manager, people:list.filter(p=>p.id && (manager || p.id === currentUser.id))};
+    }
     function addHourAdjust(shiftId){
       const s = db.shifts.find(x=>x.id === shiftId);
       if(!s || !canAdjustHours(s)) return toast("Bạn không có quyền bù giờ ca này");
-      const manager = (isAdmin() || isLeadLive()) && canManageShift(s);
-      let role = "host";
-      if(manager){
-        const pick = prompt("Bù giờ cho ai? Nhập 1 = Host, 2 = Trợ live", "1");
-        if(pick === null) return;
-        role = String(pick).trim() === "2" ? "support" : "host";
-        if(role === "support" && !s.supportId) return toast("Ca này không có trợ live");
-      }else{
-        role = s.hostId === currentUser.id ? "host" : "support";
-      }
-      const text = prompt("Số phút bù giờ. Nhập số dương để cộng (vd 30), số âm để trừ (vd -15):", "");
-      if(text === null) return;
-      const minutes = parseAdjustMinutes(text);
+      const {manager, people} = hourAdjustPeople(s);
+      if(!people.length) return toast("Không có thành viên để bù giờ");
+      document.getElementById("hourAdjustShiftId").value = s.id;
+      document.getElementById("hourAdjustShiftInfo").textContent = `${s.shop || ""} · ${s.date} ${s.start}-${s.end}`;
+      document.getElementById("hourAdjustPeople").innerHTML = people.map((p,i)=>`<label style="display:flex;gap:10px;align-items:center;padding:10px 12px;border:1px solid var(--ds-border);border-radius:12px;cursor:pointer;margin:0"><input type="radio" name="hourAdjustPerson" value="${p.id}" data-role="${p.role}" ${i===0?"checked":""} style="width:auto;margin:0" /><span><b>${escapeHtml(p.name)}</b> <span class="badge ${p.role==="host"?"blue":"purple"}">${p.role==="host"?"Host":"Trợ live"}</span><br/><span class="meta">Giờ hiện tại ${formatDuration(p.ms)}</span></span></label>`).join("");
+      document.getElementById("hourAdjustMinutes").value = "";
+      document.getElementById("hourAdjustReason").value = "";
+      document.getElementById("hourAdjustNote").textContent = manager ? "Admin/Lead Live: bù giờ có hiệu lực ngay." : "Đề xuất sẽ chờ Admin/Lead Live duyệt mới tính vào giờ.";
+      document.getElementById("hourAdjustSubmit").textContent = manager ? "Lưu bù giờ" : "Gửi đề xuất";
+      openModal("hourAdjustModal");
+    }
+    function submitHourAdjust(){
+      const s = db.shifts.find(x=>x.id === document.getElementById("hourAdjustShiftId").value);
+      if(!s || !canAdjustHours(s)) return toast("Bạn không có quyền bù giờ ca này");
+      const {manager, people} = hourAdjustPeople(s);
+      const picked = document.querySelector('input[name="hourAdjustPerson"]:checked');
+      const person = people.find(p=>p.id === (picked && picked.value));
+      if(!person) return toast("Hãy chọn thành viên cần bù giờ");
+      const role = person.role;
+      const minutes = parseAdjustMinutes(document.getElementById("hourAdjustMinutes").value);
       if(minutes === null) return toast("Số phút không hợp lệ (khác 0, tối đa 1440)");
-      const reason = String(prompt("Lý do bù giờ (bắt buộc):", "") || "").trim();
+      const reason = String(document.getElementById("hourAdjustReason").value || "").trim();
       if(!reason) return toast("Cần nhập lý do bù giờ");
+      closeModal("hourAdjustModal");
       const before = cloneData(s.hourAdjust || []);
-      const item = {id:id(), role, minutes, reason, requestedById:currentUser.id, requestedByName:currentUser.name, requestedAt:nowText(), requestedTs:nowTs(), status:"pending"};
+      const item = {id:id(), role, targetId:person.id, targetName:person.name, minutes, reason, requestedById:currentUser.id, requestedByName:currentUser.name, requestedAt:nowText(), requestedTs:nowTs(), status:"pending"};
       if(manager) Object.assign(item,{status:"approved", direct:true, reviewedById:currentUser.id, reviewedByName:currentUser.name, reviewedAt:nowText(), reviewedTs:nowTs()});
       s.hourAdjust = [...(s.hourAdjust || []), item];
       recordDatabaseEvent({module:"hour_adjust", action: manager ? "Admin/Lead bù giờ trực tiếp" : "Nhân viên đề xuất bù giờ", shift:s, before, after:cloneData(s.hourAdjust), details:{role, minutes, reason}});
@@ -4534,7 +4583,7 @@
       const pending = all.filter(x=>x.a.status === "pending").sort((x,y)=>Number(y.a.requestedTs||0)-Number(x.a.requestedTs||0));
       const done = all.filter(x=>x.a.status !== "pending" && !x.a.direct).sort((x,y)=>Number(y.a.reviewedTs||0)-Number(x.a.reviewedTs||0)).slice(0,20);
       return `<div class="section-head"><div><h2>Đề xuất bù giờ (cộng/trừ giờ)</h2><p>Nhân viên đề xuất, Admin/Lead Live duyệt. Giờ được tính vào tổng giờ sau khi duyệt.</p></div></div>
-        ${pending.length ? pending.map(({s,a})=>`<div class="card" style="margin-bottom:12px"><div class="section-head" style="margin:0 0 8px"><div><h2 style="font-size:17px">${escapeHtml(s.shop||"")} · ${s.date} ${s.start}-${s.end}</h2><p><b>${escapeHtml(a.requestedByName||"-")}</b> (${a.role==="host"?"Host":"Trợ live"}) đề xuất <b>${hourAdjustText(a.minutes)}</b> · ${escapeHtml(a.requestedAt||"")}<br/>Lý do: ${escapeHtml(a.reason||"-")}</p></div><span class="badge yellow">Chờ duyệt</span></div><div class="actions"><button class="green" onclick="reviewHourAdjust('${s.id}','${a.id}',true)">Duyệt</button><button class="red" onclick="reviewHourAdjust('${s.id}','${a.id}',false)">Từ chối</button></div></div>`).join("") : `<div class="empty">Không có đề xuất bù giờ nào đang chờ duyệt.</div>`}
+        ${pending.length ? pending.map(({s,a})=>`<div class="card" style="margin-bottom:12px"><div class="section-head" style="margin:0 0 8px"><div><h2 style="font-size:17px">${escapeHtml(s.shop||"")} · ${s.date} ${s.start}-${s.end}</h2><p><b>${escapeHtml(a.requestedByName||"-")}</b> đề xuất bù giờ cho <b>${escapeHtml(a.targetName||"-")}</b> (${a.role==="host"?"Host":"Trợ live"}) <b>${hourAdjustText(a.minutes)}</b> · ${escapeHtml(a.requestedAt||"")}<br/>Lý do: ${escapeHtml(a.reason||"-")}</p></div><span class="badge yellow">Chờ duyệt</span></div><div class="actions"><button class="green" onclick="reviewHourAdjust('${s.id}','${a.id}',true)">Duyệt</button><button class="red" onclick="reviewHourAdjust('${s.id}','${a.id}',false)">Từ chối</button></div></div>`).join("") : `<div class="empty">Không có đề xuất bù giờ nào đang chờ duyệt.</div>`}
         ${done.map(({s,a})=>`<div class="card" style="margin-bottom:8px"><b>${escapeHtml(a.requestedByName||"-")}</b> ${hourAdjustText(a.minutes)} · ${s.date} ${escapeHtml(s.shop||"")}<div class="meta">${a.status==="approved"?"Đã duyệt":"Từ chối"} bởi ${escapeHtml(a.reviewedByName||"-")} ${escapeHtml(a.reviewedAt||"")}${a.rejectReason?" · "+escapeHtml(a.rejectReason):""}</div></div>`).join("")}`;
     }
 
@@ -4924,9 +4973,9 @@
                   <td><span class="badge purple">${s.shop || "Khác"}</span></td>
                   <td><strong>${s.hostName}</strong></td>
                   <td>${supportNamesLabel(s)}</td>
-                  <td>${formatDuration(reportHostMs(s))}${reportCtvMs(s) ? `<br/><span class="meta">Thực tế ${formatDuration(shiftHostMs(s))}</span>` : ""}${hourAdjustListHtml(s)}</td>
+                  <td>${formatDuration(reportHostMs(s))}${reportCtvMs(s) ? `<br/><span class="meta">Thực tế ${formatDuration(shiftHostMs(s))}</span>` : ""}${hourAdjustListHtml(s,"host")}</td>
                   <td>${reportCtvMs(s) ? `<strong>${formatDuration(reportCtvMs(s))}</strong><br/><span class="meta">${escapeHtml(s.report.ctvName || "")}</span>` : "-"}</td>
-                  <td>${formatDuration(shiftSupportMs(s))}${supportBreakdownHtml(s)}</td>
+                  <td>${formatDuration(shiftSupportMs(s))}${supportBreakdownHtml(s)}${hourAdjustListHtml(s,"support")}</td>
                   <td>${money(r.gmv || 0)}</td>
                   <td>${Number(r.orders || 0).toLocaleString("vi-VN")}</td>
                   <td>${Number(r.coins || 0).toLocaleString("vi-VN")}</td>
