@@ -6806,6 +6806,28 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
       }
       return nextEnv;
     }
+    // Chốt chặn chống ghi đè lùi: báo cáo, check-in/out và Live ID đã có trên server không bao giờ bị một máy giữ bản cũ xóa đi.
+    // (Không có thao tác hợp lệ nào xóa các trường này; xóa cả ca thì đi đường riêng.)
+    function v38ProtectLifecycle(remoteEnv,nextEnv){
+      const remote=remoteEnv?.shift, next=nextEnv?.shift;
+      if(!remote || !next) return nextEnv;
+      const empty=v=>v===undefined || v===null || v==="" || v===0;
+      if(remote.report && !next.report) next.report=v38Clone(remote.report);
+      for(const role of ["host","support"]){
+        const r=remote[role], n=next[role];
+        if(!isPlainObject(r)) continue;
+        if(role==="support" && String(next.supportId||"")!==String(remote.supportId||"")) continue; // đổi/hủy trợ live là thao tác hợp lệ
+        if(!isPlainObject(n)) next[role]=n={};
+        for(const key of ["checkinTs","checkinTime","endTs","endTime","checkoutTime"]){
+          if(!empty(r[key]) && empty(n[key])) n[key]=r[key];
+        }
+      }
+      if(remote.host?.checkinTs && next.host?.checkinTs){
+        if(!empty(remote.shopeeLiveId) && empty(next.shopeeLiveId)) next.shopeeLiveId=remote.shopeeLiveId;
+        if(!empty(remote.shopeeLiveUrl) && empty(next.shopeeLiveUrl)) next.shopeeLiveUrl=remote.shopeeLiveUrl;
+      }
+      return nextEnv;
+    }
     function v38ShiftRef(shiftId){ return cloudDB.collection(V38_SHIFT_COLLECTION).doc(String(shiftId)); }
     function v38WorkerState(shift){
       if(!shift?.shopeeLiveId || !shift?.host?.checkinTs) return "idle";
@@ -7203,6 +7225,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
           for(const key of ["notes","histories","reportEditRequests","lateReportRequests"]) next[key]=mergeEntityArrays([],localEnv[key]||[],remoteEnv[key]||[]);
         }
         next=v38ProtectWorkerMetrics(baseEnv,localEnv,remoteEnv,next);
+        next=v38ProtectLifecycle(remoteEnv,next);
         const meta=v38EnvelopeMetadata(next);
         const bytes=v38JsonBytes({...meta,updatedAt:null});
         if(bytes>V38_MAX_SHIFT_BYTES) throw new Error(`Ca ${shiftId} quá lớn (${Math.round(bytes/1024)}KB). Hệ thống giữ bản cục bộ và không ghi đè document lỗi.`);
