@@ -4688,7 +4688,16 @@
       `).join("");
     }
 
+    // Vẽ lại bảng báo cáo nhưng giữ nguyên vị trí cuộn dọc/ngang của khung cuộn.
     function renderReports(){
+      const wrap = document.getElementById("reportWrap");
+      const old = wrap && wrap.querySelector ? wrap.querySelector(".report-scroll") : null;
+      const pos = old ? [old.scrollTop, old.scrollLeft] : null;
+      renderReportsInner();
+      const cur = pos && wrap.querySelector(".report-scroll");
+      if(cur){ cur.scrollTop = pos[0]; cur.scrollLeft = pos[1]; }
+    }
+    function renderReportsInner(){
       // Nhân viên chỉ xem ca mình tham gia (host hoặc trợ live); Admin/Lead Live xem theo kênh được phân quyền.
       const personal = isEmployee();
       const shifts = monthShifts(true).filter(s=>!personal || isParticipant(s) || isCtvOnly(s));
@@ -6572,6 +6581,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
       }
     });
 
+    let reportsTick = 0;
     setInterval(()=>{
       document.getElementById("clockPill").textContent = clockText();
       v39UpdateSyncPill();
@@ -6583,7 +6593,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
       if(activeView === "dashboard") renderDashboard();
       else if(activeView === "myshift") renderMyShift();
       else if(activeView === "register") renderRegisterTable();
-      else if(activeView === "reports") renderReports();
+      else if(activeView === "reports"){ if(++reportsTick % 30 === 0) renderReports(); } // bảng lớn: không vẽ lại mỗi giây để cuộn mượt
       else if(activeView === "approvals") renderReportApprovals();
     },1000);
 
