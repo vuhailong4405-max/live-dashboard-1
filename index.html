@@ -3880,14 +3880,18 @@
       return base;
     }
 
+    // Giờ bù (+/-) đã duyệt: nhân viên đề xuất, Lead/Admin duyệt; Admin/Lead sửa trực tiếp. Lưu trong shift.hourAdjust.
+    function hourAdjustMs(shift, role){
+      return (shift?.hourAdjust || []).reduce((sum,a)=>sum + (a.status === "approved" && a.role === role ? Number(a.minutes || 0) * 60000 : 0),0);
+    }
     function shiftHostMs(shift){
-      return Number(shift.report?.hostActualMs || roleEffectiveMs(shift,"host"));
+      return Math.max(0, Number(shift.report?.hostActualMs || roleEffectiveMs(shift,"host")) + hourAdjustMs(shift,"host"));
     }
 
     // Giờ của trợ live đang giữ vị trí (hoặc người trợ live duy nhất).
     function currentSupportMs(shift){
       if(!shift.supportId) return 0;
-      return Number(shift.report?.supportActualMs || roleEffectiveMs(shift,"support"));
+      return Math.max(0, Number(shift.report?.supportActualMs || roleEffectiveMs(shift,"support")) + hourAdjustMs(shift,"support"));
     }
     // Tổng giờ trợ live của ca = người đang giữ vị trí + người đã out trước đó.
     function shiftSupportMs(shift){ return currentSupportMs(shift) + supportPastMs(shift); }
@@ -4457,6 +4461,83 @@
       `;
     }
 
+    // ---------- Báo cáo bù giờ (+/-) ----------
+    function hourAdjustText(min){ const m = Number(min || 0); const a = Math.abs(m); return (m < 0 ? "-" : "+") + Math.floor(a/60) + "g" + String(a%60).padStart(2,"0") + "p"; }
+    function canAdjustHours(s){
+      if(!currentUser || !s?.report) return false;
+      return canManageShift(s) || s.hostId === currentUser.id || s.supportId === currentUser.id;
+    }
+    function hourAdjustListHtml(s){
+      const list = s.hourAdjust || [];
+      if(!list.length) return "";
+      const label = {pending:"chờ duyệt", approved:"", rejected:"từ chối"};
+      const canEdit = (isAdmin() || isLeadLive()) && canManageShift(s);
+      return list.map(a=>`<br/><span class="meta">${a.role === "host" ? "Host" : "LA"} ${hourAdjustText(a.minutes)}${label[a.status] ? " ("+label[a.status]+")" : ""}${a.reason ? " · "+escapeHtml(a.reason) : ""}${canEdit ? ` <a href="#" onclick="removeHourAdjust('${s.id}','${a.id}');return false" title="Xóa">✕</a>` : ""}</span>`).join("");
+    }
+    function parseAdjustMinutes(text){
+      const t = String(text || "").trim().replace(",",".");
+      if(!/^[+-]?\d+(\.\d+)?$/.test(t)) return null;
+      const n = Math.round(Number(t));
+      return n && Math.abs(n) <= 24*60 ? n : null;
+    }
+    function addHourAdjust(shiftId){
+      const s = db.shifts.find(x=>x.id === shiftId);
+      if(!s || !canAdjustHours(s)) return toast("Bạn không có quyền bù giờ ca này");
+      const manager = (isAdmin() || isLeadLive()) && canManageShift(s);
+      let role = "host";
+      if(manager){
+        const pick = prompt("Bù giờ cho ai? Nhập 1 = Host, 2 = Trợ live", "1");
+        if(pick === null) return;
+        role = String(pick).trim() === "2" ? "support" : "host";
+        if(role === "support" && !s.supportId) return toast("Ca này không có trợ live");
+      }else{
+        role = s.hostId === currentUser.id ? "host" : "support";
+      }
+      const text = prompt("Số phút bù giờ. Nhập số dương để cộng (vd 30), số âm để trừ (vd -15):", "");
+      if(text === null) return;
+      const minutes = parseAdjustMinutes(text);
+      if(minutes === null) return toast("Số phút không hợp lệ (khác 0, tối đa 1440)");
+      const reason = String(prompt("Lý do bù giờ (bắt buộc):", "") || "").trim();
+      if(!reason) return toast("Cần nhập lý do bù giờ");
+      const before = cloneData(s.hourAdjust || []);
+      const item = {id:id(), role, minutes, reason, requestedById:currentUser.id, requestedByName:currentUser.name, requestedAt:nowText(), requestedTs:nowTs(), status:"pending"};
+      if(manager) Object.assign(item,{status:"approved", direct:true, reviewedById:currentUser.id, reviewedByName:currentUser.name, reviewedAt:nowText(), reviewedTs:nowTs()});
+      s.hourAdjust = [...(s.hourAdjust || []), item];
+      recordDatabaseEvent({module:"hour_adjust", action: manager ? "Admin/Lead bù giờ trực tiếp" : "Nhân viên đề xuất bù giờ", shift:s, before, after:cloneData(s.hourAdjust), details:{role, minutes, reason}});
+      saveDB({immediate:true}); renderContent();
+      toast(manager ? "Đã bù giờ" : "Đã gửi đề xuất bù giờ, chờ Lead/Admin duyệt");
+    }
+    function removeHourAdjust(shiftId, adjustId){
+      const s = db.shifts.find(x=>x.id === shiftId);
+      if(!s || !canManageShift(s) || !(isAdmin() || isLeadLive())) return toast("Chỉ Admin/Lead Live được xóa bù giờ");
+      if(!confirm("Xóa dòng bù giờ này?")) return;
+      const before = cloneData(s.hourAdjust || []);
+      s.hourAdjust = (s.hourAdjust || []).filter(a=>a.id !== adjustId);
+      recordDatabaseEvent({module:"hour_adjust", action:"Xóa bù giờ", shift:s, before, after:cloneData(s.hourAdjust)});
+      saveDB({immediate:true}); renderContent();
+    }
+    function reviewHourAdjust(shiftId, adjustId, approve){
+      const s = db.shifts.find(x=>x.id === shiftId);
+      const a = (s?.hourAdjust || []).find(x=>x.id === adjustId);
+      if(!s || !a || a.status !== "pending") return toast("Đề xuất không còn chờ duyệt");
+      if(!canManageShift(s) || !(isAdmin() || isLeadLive())) return toast("Bạn không có quyền duyệt ca này");
+      let why = "";
+      if(!approve){ const r = prompt("Lý do từ chối bù giờ:", ""); if(r === null) return; why = String(r).trim(); }
+      const before = cloneData(s.hourAdjust);
+      Object.assign(a,{status:approve ? "approved" : "rejected", reviewedById:currentUser.id, reviewedByName:currentUser.name, reviewedAt:nowText(), reviewedTs:nowTs(), rejectReason:why});
+      recordDatabaseEvent({module:"hour_adjust", action: approve ? "Duyệt bù giờ" : "Từ chối bù giờ", shift:s, before, after:cloneData(s.hourAdjust), details:{minutes:a.minutes, requester:a.requestedByName}});
+      saveDB({immediate:true}); renderContent();
+      toast(approve ? "Đã duyệt bù giờ" : "Đã từ chối bù giờ");
+    }
+    function renderHourAdjustApprovals(){
+      const all = (db.shifts || []).filter(s=>canManageShift(s)).flatMap(s=>(s.hourAdjust || []).map(a=>({s,a})));
+      const pending = all.filter(x=>x.a.status === "pending").sort((x,y)=>Number(y.a.requestedTs||0)-Number(x.a.requestedTs||0));
+      const done = all.filter(x=>x.a.status !== "pending" && !x.a.direct).sort((x,y)=>Number(y.a.reviewedTs||0)-Number(x.a.reviewedTs||0)).slice(0,20);
+      return `<div class="section-head"><div><h2>Đề xuất bù giờ (cộng/trừ giờ)</h2><p>Nhân viên đề xuất, Admin/Lead Live duyệt. Giờ được tính vào tổng giờ sau khi duyệt.</p></div></div>
+        ${pending.length ? pending.map(({s,a})=>`<div class="card" style="margin-bottom:12px"><div class="section-head" style="margin:0 0 8px"><div><h2 style="font-size:17px">${escapeHtml(s.shop||"")} · ${s.date} ${s.start}-${s.end}</h2><p><b>${escapeHtml(a.requestedByName||"-")}</b> (${a.role==="host"?"Host":"Trợ live"}) đề xuất <b>${hourAdjustText(a.minutes)}</b> · ${escapeHtml(a.requestedAt||"")}<br/>Lý do: ${escapeHtml(a.reason||"-")}</p></div><span class="badge yellow">Chờ duyệt</span></div><div class="actions"><button class="green" onclick="reviewHourAdjust('${s.id}','${a.id}',true)">Duyệt</button><button class="red" onclick="reviewHourAdjust('${s.id}','${a.id}',false)">Từ chối</button></div></div>`).join("") : `<div class="empty">Không có đề xuất bù giờ nào đang chờ duyệt.</div>`}
+        ${done.map(({s,a})=>`<div class="card" style="margin-bottom:8px"><b>${escapeHtml(a.requestedByName||"-")}</b> ${hourAdjustText(a.minutes)} · ${s.date} ${escapeHtml(s.shop||"")}<div class="meta">${a.status==="approved"?"Đã duyệt":"Từ chối"} bởi ${escapeHtml(a.reviewedByName||"-")} ${escapeHtml(a.reviewedAt||"")}${a.rejectReason?" · "+escapeHtml(a.rejectReason):""}</div></div>`).join("")}`;
+    }
+
     function renderReportApprovals(){
       const wrap = document.getElementById("approvalWrap");
       if(!wrap || !currentUser) return;
@@ -4468,7 +4549,7 @@
       const reviewed = visibleReportEditRequests("all").filter(r=>r.status !== "pending").slice(0,50);
       const latePending = visibleLateReportRequests("pending");
       const lateReviewed = visibleLateReportRequests("all").filter(r=>r.status !== "pending").slice(0,50);
-      wrap.innerHTML = renderSupplementApprovals() + `
+      wrap.innerHTML = renderHourAdjustApprovals() + renderSupplementApprovals() + `
         <div class="section-head"><div><h2>Yêu cầu mở báo cáo quá hạn 10 giờ</h2><p>Lead Live chỉ duyệt các ca thuộc shop mình phụ trách. Sau khi duyệt, nhân viên sẽ chụp checkout rồi nhập báo cáo.</p></div></div>
         ${latePending.length ? latePending.map(req=>`
           <div class="card" style="margin-bottom:14px">
@@ -4843,7 +4924,7 @@
                   <td><span class="badge purple">${s.shop || "Khác"}</span></td>
                   <td><strong>${s.hostName}</strong></td>
                   <td>${supportNamesLabel(s)}</td>
-                  <td>${formatDuration(reportHostMs(s))}${reportCtvMs(s) ? `<br/><span class="meta">Thực tế ${formatDuration(shiftHostMs(s))}</span>` : ""}</td>
+                  <td>${formatDuration(reportHostMs(s))}${reportCtvMs(s) ? `<br/><span class="meta">Thực tế ${formatDuration(shiftHostMs(s))}</span>` : ""}${hourAdjustListHtml(s)}</td>
                   <td>${reportCtvMs(s) ? `<strong>${formatDuration(reportCtvMs(s))}</strong><br/><span class="meta">${escapeHtml(s.report.ctvName || "")}</span>` : "-"}</td>
                   <td>${formatDuration(shiftSupportMs(s))}${supportBreakdownHtml(s)}</td>
                   <td>${money(r.gmv || 0)}</td>
@@ -4865,6 +4946,7 @@
                   <td><span class="badge ${st.color}">${st.label}</span>${s.supplement?.status === "rejected" && s.supplement.rejectReason ? `<br/><span class="meta">Lý do: ${escapeHtml(s.supplement.rejectReason)}</span>` : ""}${pendingReq ? `<br/><span class="badge yellow" style="margin-top:6px">Chờ duyệt sửa báo cáo</span>` : ""}</td>
                   <td>
                     ${reportActionButton(s)}
+                    ${canAdjustHours(s) ? `<button class="small secondary" onclick="addHourAdjust('${s.id}')">Bù giờ</button>` : ""}
                     <button class="small secondary" onclick="openHistoryForShift('${s.id}')">Lịch sử</button>
                     ${isAdmin() ? `<button class="small red" onclick="deleteReportedShift('${s.id}')">Xóa</button>` : ""}
                   </td>
