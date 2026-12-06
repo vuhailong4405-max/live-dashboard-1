@@ -6822,10 +6822,7 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
           if(!empty(r[key]) && empty(n[key])) n[key]=r[key];
         }
       }
-      if(remote.host?.checkinTs && next.host?.checkinTs){
-        if(!empty(remote.shopeeLiveId) && empty(next.shopeeLiveId)) next.shopeeLiveId=remote.shopeeLiveId;
-        if(!empty(remote.shopeeLiveUrl) && empty(next.shopeeLiveUrl)) next.shopeeLiveUrl=remote.shopeeLiveUrl;
-      }
+      // Live ID/link không được bảo vệ ở đây: Admin/host phải xóa hoặc đổi được (vd gỡ Live ID khỏi ca thử).
       return nextEnv;
     }
     function v38ShiftRef(shiftId){ return cloudDB.collection(V38_SHIFT_COLLECTION).doc(String(shiftId)); }
