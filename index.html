@@ -556,6 +556,8 @@
     /* Bảng báo cáo sau live: có thanh trượt dọc + ngang riêng, tiêu đề cột đứng yên, không phải lướt hết trang để xem KPI bên dưới */
     .report-scroll{max-height:68vh;overflow:auto}
     .report-scroll table{min-width:2200px}
+    .input-error{border-color:#d92d20 !important;background:#fff1f0 !important;box-shadow:0 0 0 3px rgba(217,45,32,.15) !important}
+    .field-error-msg{color:#d92d20;font-size:12px;font-weight:600;margin-top:6px}
     .live-date-bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0 0 12px}
     .live-date-bar input[type=date]{width:auto;min-width:160px}
     .live-date-bar .chip{cursor:pointer}
@@ -1375,7 +1377,8 @@
         </div>
         <div class="form-field">
           <label>Xu đã tung</label>
-          <input id="reportCoins" type="number" min="0">
+          <input id="reportCoins" type="number" min="0" oninput="clearReportCoinsError()">
+          <div id="reportCoinsError" class="field-error-msg" hidden>Bắt buộc điền tay "Xu đã tung" (nhập 0 nếu ca không tung xu) mới xác nhận được báo cáo.</div>
         </div>
         <div class="form-field">
           <label>CTR</label>
@@ -5714,8 +5717,11 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
     function fillReportMetricFields(r){
       REPORT_SHOPEE_FIELDS.forEach(([id,key])=>{
         const text = key === "ctr" || key === "co" || key === "avgWatch";
-        document.getElementById(id).value = text ? (r[key] || "") : (r[key] || 0);
+        // "Xu đã tung" Shopee chưa trả được: để trống bắt buộc host điền tay (chỉ điền sẵn khi đã có số thật, kể cả 0 đã lưu).
+        if(key === "coins") document.getElementById(id).value = (r.coins === undefined || r.coins === null || r.coins === "") ? "" : r.coins;
+        else document.getElementById(id).value = text ? (r[key] || "") : (r[key] || 0);
       });
+      clearReportCoinsError();
       document.getElementById("reportAOV").value = r.aov || (r.orders ? Math.round(r.gmv/r.orders) : 0);
     }
     function reportManualChecked(){ return !!document.getElementById("reportManualMetrics")?.checked; }
@@ -6403,10 +6409,27 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
       if(compare && s) compare.innerHTML = `<b>So sánh KPI campaign:</b><br/>${campaignComparisonHtml(s, gmv)}`;
     }
     function autoAOV(){ autoReportDerived(); }
+    function clearReportCoinsError(){
+      const input = document.getElementById("reportCoins"), msg = document.getElementById("reportCoinsError");
+      if(input && input.classList) input.classList.remove("input-error");
+      if(msg) msg.hidden = true;
+    }
+    // Báo đỏ và chặn xác nhận khi "Xu đã tung" chưa được điền tay.
+    function reportCoinsMissing(){
+      const input = document.getElementById("reportCoins");
+      if(String(input?.value ?? "").trim() !== "") return false;
+      if(input && input.classList) input.classList.add("input-error");
+      const msg = document.getElementById("reportCoinsError"); if(msg) msg.hidden = false;
+      if(input && input.scrollIntoView) input.scrollIntoView({block:"center"});
+      if(input && input.focus) input.focus();
+      toast('Chưa điền "Xu đã tung" - cần nhập tay (nhập 0 nếu không tung xu) mới xác nhận được báo cáo');
+      return true;
+    }
     async function submitReport(){
       const shiftId = document.getElementById("reportShiftId").value;
       const s = db.shifts.find(x=>x.id===shiftId);
       if(!s || !canReport(s)) return toast("Ca live không còn đủ điều kiện báo cáo");
+      if(reportCoinsMissing()) return;
       const actionKey = `report:${shiftId}:${currentUser?.id || ""}`;
       if(!beginAction(actionKey)) return;
       try{
