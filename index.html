@@ -2438,6 +2438,32 @@
       }) || null;
     }
 
+    // Trùng giờ không còn chặn: web vẫn cho tạo/tham gia nhưng hiện cảnh báo nghiêm trọng và ghi nhật ký.
+    function scheduleConflictText(conflict){
+      return `${conflict.date} · ${conflict.start}-${conflict.end} · ${conflict.shop || "Khác"}`;
+    }
+    function confirmScheduleConflict(items, actionLabel){
+      const list = (items || []).filter(x=>x && x.conflict);
+      if(!list.length) return true;
+      const lines = list.map(x=>`• ${x.who}: trùng với ca ${scheduleConflictText(x.conflict)}`).join("\n");
+      return confirm(`⚠️ CẢNH BÁO NGHIÊM TRỌNG: TRÙNG CA LÀM\n\n${lines}\n\nMột người không thể live hai ca cùng lúc. Trùng ca có thể làm sai giờ công, KPI và lương.\n\nBạn có chắc vẫn ${actionLabel} không?`);
+    }
+    // Ca đang bị trùng giờ với ca khác của cùng người (host hoặc trợ live): dùng để gắn nhãn đỏ.
+    function shiftScheduleConflicts(shift){
+      if(!shift || shift.supplement?.status === "rejected") return [];
+      const out = [];
+      for(const [role,id] of [["Host",shift.hostId],["Trợ live",shift.supportId]]){
+        if(!id) continue;
+        const other = participantScheduleConflict(shift, id);
+        if(other && other.supplement?.status !== "rejected") out.push({who:`${role} ${id === shift.hostId ? shift.hostName : shift.supportName}`, conflict:other});
+      }
+      return out;
+    }
+    function scheduleConflictBadge(shift){
+      const list = shiftScheduleConflicts(shift);
+      if(!list.length) return "";
+      return `<span class="badge red" title="${escapeHtml(list.map(x=>`${x.who} trùng ca ${scheduleConflictText(x.conflict)}`).join("; "))}">⚠ Trùng ca làm</span>`;
+    }
     function supportOpenShiftReason(shift, account=currentUser, shifts=db?.shifts || []){
       if(!isLiveParticipantAccount(account)) return "Chỉ Nhân viên hoặc Lead Live được tham gia ca";
       if(!shift) return "Không tìm thấy ca live";
@@ -2452,8 +2478,6 @@
       if(!accountCanHandleShop(account, shift.shop)) return "Bạn chưa được phân quyền shop này";
       const status = computeShiftStatus(shift).value;
       if(status === "ended" || status === "reported" || shift.host?.endTs) return "Ca live đã kết thúc";
-      const conflict = participantScheduleConflict(shift, account.id, shifts);
-      if(conflict) return `Trùng lịch với ca ${conflict.date} · ${conflict.start}-${conflict.end} · ${conflict.shop || "Khác"}`;
       return "";
     }
 
@@ -3574,7 +3598,7 @@
                 ${shift.shopeeLiveId ? `<div class="meta">Phiên live Shopee: <b>${escapeHtml(shift.shopeeLiveId)}</b></div>` : ""}
               </div>
             </div>
-            <div class="toolbar">${campaignBadgeHtml(shift)}<span class="badge ${st.color}">${st.label}</span></div>
+            <div class="toolbar">${campaignBadgeHtml(shift)}${scheduleConflictBadge(shift)}<span class="badge ${st.color}">${st.label}</span></div>
           </div>
           ${compact ? actionsHtml : ""}
           ${compact && !showMetrics ? `<div class="compact-schedule">${escapeHtml(shiftStartHint(shift))}</div>` : ""}
@@ -4343,7 +4367,7 @@
       if(endTs - startTs > 16*3600*1000) return toast("Một ca live không dài quá 16 giờ");
       if(endTs > nowTs()) return toast("Giờ kết thúc phải là thời điểm đã qua");
       const conflict = participantScheduleConflict({id:"", date, start:startT, end:endT, shop}, currentUser.id);
-      if(conflict) return toast(`Bạn đã có ca ${conflict.date} · ${conflict.start}-${conflict.end} · ${conflict.shop || "Khác"} trùng giờ này. Nếu là ca đó, hãy nhập báo cáo ở ca đó.`);
+      if(conflict && !confirm(`⚠️ CẢNH BÁO NGHIÊM TRỌNG: TRÙNG CA LÀM\n\nBạn đã có ca ${conflict.date} · ${conflict.start}-${conflict.end} · ${conflict.shop || "Khác"} trùng giờ này. Nếu là ca đó, hãy nhập báo cáo ở ca đó.\n\nMột người không thể live hai ca cùng lúc; trùng ca có thể làm sai giờ công, KPI và lương.\n\nBạn có chắc vẫn tạo báo cáo bổ sung cho ca trùng này không?`)) return;
       const other = otherId ? db.accounts.find(a=>a.id === otherId) : null;
       const fmt = ts=>new Date(ts).toLocaleString("vi-VN",{hour:"2-digit",minute:"2-digit",second:"2-digit",day:"2-digit",month:"2-digit",year:"numeric"});
       const worked = ()=>({checkinTs:startTs,checkinTime:fmt(startTs),endTs,endTime:fmt(endTs),photo:"",checkinNote:"",endNote:""});
@@ -5314,9 +5338,12 @@
       if(!base.date || !base.start || !base.end) return toast("Nhập đủ ngày và giờ live");
       const candidateShift = {...base,id:shiftId || ""};
       const hostConflict = participantScheduleConflict(candidateShift,hostId);
-      if(hostConflict) return toast(`Host đang trùng lịch với ca ${hostConflict.date} · ${hostConflict.start}-${hostConflict.end} · ${hostConflict.shop || "Khác"}`);
       const supportConflict = supportId ? participantScheduleConflict(candidateShift,supportId) : null;
-      if(supportConflict) return toast(`Trợ live đang trùng lịch với ca ${supportConflict.date} · ${supportConflict.start}-${supportConflict.end} · ${supportConflict.shop || "Khác"}`);
+      // Trùng giờ vẫn cho lưu, nhưng phải xác nhận sau cảnh báo nghiêm trọng và được ghi nhật ký.
+      if(!confirmScheduleConflict([{who:`Host ${host.name}`,conflict:hostConflict},{who:`Trợ live ${support ? support.name : ""}`,conflict:supportConflict}],"lưu ca này")) return;
+      if(hostConflict || supportConflict){
+        recordDatabaseEvent({module:"shift",action:"CẢNH BÁO: lưu ca trùng giờ",details:{date:base.date,time:`${base.start}-${base.end}`,shop:base.shop,host:host.name,hostConflict:hostConflict ? scheduleConflictText(hostConflict) : "",support:support ? support.name : "",supportConflict:supportConflict ? scheduleConflictText(supportConflict) : ""}});
+      }
 
       if(shiftId){
         const s = db.shifts.find(x=>x.id===shiftId);
@@ -5377,6 +5404,7 @@
       if(!confirm(message)) return;
       const s = db.shifts.find(x=>x.id===shiftId);
       if(!canManageShift(s)) return toast("Bạn không có quyền xóa ca này");
+      v40ConfirmedDeletes.add(String(shiftId));
       recordDatabaseEvent({
         module:"shift",
         action:"Xóa ca live",
@@ -6848,6 +6876,8 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
       // Live ID/link không được bảo vệ ở đây: Admin/host phải xóa hoặc đổi được (vd gỡ Live ID khỏi ca thử).
       return nextEnv;
     }
+    // Các ca người dùng đã chủ động bấm xóa (có xác nhận): chỉ những ca này mới được xóa khỏi server khi đã có báo cáo/check-in.
+    const v40ConfirmedDeletes=new Set();
     function v38ShiftRef(shiftId){ return cloudDB.collection(V38_SHIFT_COLLECTION).doc(String(shiftId)); }
     function v38WorkerState(shift){
       if(!shift?.shopeeLiveId || !shift?.host?.checkinTs) return "idle";
@@ -7217,6 +7247,11 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
           const remote=snap.data()||{};
           const remoteEnv={shift:remote.shift,notes:remote.notes||[],histories:remote.histories||[],reportEditRequests:remote.reportEditRequests||[],lateReportRequests:remote.lateReportRequests||[]};
           const baseEnv=v38ShiftEnvelope(baseDb,baseShift);
+          // Chốt chặn: ca đã có báo cáo hoặc check-in chỉ bị xóa khi người dùng chủ động xóa (deleteShift), không bao giờ bởi đồng bộ ngầm của máy giữ dữ liệu cũ.
+          const rs=remote.shift||{};
+          if((rs.report||rs.host?.checkinTs||rs.support?.checkinTs) && !v40ConfirmedDeletes.has(String(shiftId))){
+            return {deleted:false,conflict:true,protectedFromSyncDelete:true,envelope:remoteEnv};
+          }
           if(deepEqual(remoteEnv,baseEnv)){
             transaction.delete(ref);
             return {deleted:true,shiftId,previous:v38Clone(remoteEnv)};
@@ -7473,7 +7508,10 @@ Số giờ live, GMV và KPI của ca này sẽ bị loại khỏi mọi báo c�
       const localShift=db.shifts.find(s=>s.id===shiftId);
       const localReason=supportOpenShiftReason(localShift);
       if(localReason)return toast(localReason);
-      if(!confirm(`Tham gia trợ live ca ${localShift.date} · ${localShift.start}-${localShift.end} · ${localShift.shop}?`))return;
+      const joinConflict=participantScheduleConflict(localShift,currentUser.id);
+      if(!confirmScheduleConflict([{who:currentUser.name,conflict:joinConflict}],"tham gia ca này")) return;
+      if(!joinConflict && !confirm(`Tham gia trợ live ca ${localShift.date} · ${localShift.start}-${localShift.end} · ${localShift.shop}?`))return;
+      if(joinConflict) recordDatabaseEvent({module:"shift",action:"CẢNH BÁO: trợ live tham gia ca trùng giờ",shift:localShift,details:{conflictWith:scheduleConflictText(joinConflict)}});
       const actionKey=`join-support:${shiftId}:${currentUser.id}`;
       if(!beginAction(actionKey))return;
       try{
