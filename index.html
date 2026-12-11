@@ -1241,7 +1241,14 @@
           <select id="supplementRole" onchange="refreshSupplementOther()"><option value="host">Host live</option><option value="support">Trợ live (LA)</option></select></div>
         <div class="form-field"><label for="supplementStart">Giờ bắt đầu live thực tế</label><input id="supplementStart" type="time"></div>
         <div class="form-field"><label for="supplementEnd">Giờ kết thúc live thực tế</label><input id="supplementEnd" type="time"></div>
-        <div class="form-field"><label for="supplementOther" id="supplementOtherLabel">Trợ live (nếu có)</label><select id="supplementOther"></select></div>
+        <div class="form-field"><label for="supplementOther" id="supplementOtherLabel">Trợ live (nếu có)</label><select id="supplementOther" onchange="refreshSupplementOtherTime()"></select></div>
+      </div>
+      <div id="supplementOtherTime" hidden>
+        <div class="meta" id="supplementOtherTimeNote" style="margin:4px 0 8px"></div>
+        <div class="form-grid three">
+          <div class="form-field"><label for="supplementOtherStart" id="supplementOtherStartLabel">Giờ bắt đầu của trợ live</label><input id="supplementOtherStart" type="time"></div>
+          <div class="form-field"><label for="supplementOtherEnd" id="supplementOtherEndLabel">Giờ kết thúc của trợ live</label><input id="supplementOtherEnd" type="time"></div>
+        </div>
       </div>
       <div class="form-field">
         <label for="supplementLiveUrl">Link phiên live Shopee / Live ID (nếu có)</label>
@@ -4334,7 +4341,7 @@
       const date = document.getElementById("supplementDate");
       date.value = todayISO(); date.max = todayISO();
       document.getElementById("supplementRole").value = "host";
-      ["supplementStart","supplementEnd","supplementLiveUrl","supplementReason"].forEach(id=>{ document.getElementById(id).value = ""; });
+      ["supplementStart","supplementEnd","supplementOtherStart","supplementOtherEnd","supplementLiveUrl","supplementReason"].forEach(id=>{ document.getElementById(id).value = ""; });
       refreshSupplementOther();
       openModal("supplementModal");
     }
@@ -4345,6 +4352,18 @@
       const people = db.accounts.filter(a=>a.status === "active" && isLiveParticipantAccount(a) && a.id !== currentUser.id && accountCanHandleShop(a, shop));
       document.getElementById("supplementOther").innerHTML = (role === "host" ? `<option value="">Không có</option>` : `<option value="">Chọn host</option>`)
         + people.map(a=>`<option value="${escapeAttr(a.id)}">${escapeHtml(a.name)} · ${escapeHtml(roleLabel(a.role))}</option>`).join("");
+      refreshSupplementOtherTime();
+    }
+    // Có người còn lại (trợ live / host) thì hiện ô nhập giờ riêng của người đó
+    function refreshSupplementOtherTime(){
+      const role = document.getElementById("supplementRole").value;
+      const hasOther = !!document.getElementById("supplementOther").value;
+      const who = role === "host" ? "trợ live" : "host";
+      document.getElementById("supplementOtherTime").hidden = !hasOther;
+      document.getElementById("supplementOtherStartLabel").textContent = `Giờ bắt đầu của ${who}`;
+      document.getElementById("supplementOtherEndLabel").textContent = `Giờ kết thúc của ${who}`;
+      document.getElementById("supplementOtherTimeNote").textContent = `Điền giờ làm thực tế của ${who}. Để trống nếu ${who} làm cùng giờ với bạn.`;
+      if(!hasOther){ document.getElementById("supplementOtherStart").value = ""; document.getElementById("supplementOtherEnd").value = ""; }
     }
     function confirmSupplement(){
       const shop = document.getElementById("supplementShop").value;
@@ -4369,8 +4388,20 @@
       const conflict = participantScheduleConflict({id:"", date, start:startT, end:endT, shop}, currentUser.id);
       if(conflict && !confirm(`⚠️ CẢNH BÁO NGHIÊM TRỌNG: TRÙNG CA LÀM\n\nBạn đã có ca ${conflict.date} · ${conflict.start}-${conflict.end} · ${conflict.shop || "Khác"} trùng giờ này. Nếu là ca đó, hãy nhập báo cáo ở ca đó.\n\nMột người không thể live hai ca cùng lúc; trùng ca có thể làm sai giờ công, KPI và lương.\n\nBạn có chắc vẫn tạo báo cáo bổ sung cho ca trùng này không?`)) return;
       const other = otherId ? db.accounts.find(a=>a.id === otherId) : null;
+      // Giờ riêng của người còn lại (trợ live / host); để trống = cùng giờ với người nhập
+      let oStartTs = startTs, oEndTs = endTs;
+      if(other){
+        const oS = document.getElementById("supplementOtherStart").value, oE = document.getElementById("supplementOtherEnd").value;
+        if(!!oS !== !!oE) return toast("Nhập đủ cả giờ bắt đầu và giờ kết thúc của người còn lại, hoặc để trống cả hai");
+        if(oS && oE){
+          oStartTs = Date.parse(`${date}T${oS}:00+07:00`); oEndTs = Date.parse(`${date}T${oE}:00+07:00`);
+          if(oEndTs <= oStartTs) oEndTs += 24*3600*1000;
+          if(oEndTs - oStartTs > 16*3600*1000) return toast("Giờ làm của người còn lại không dài quá 16 giờ");
+          if(oEndTs > nowTs()) return toast("Giờ kết thúc của người còn lại phải là thời điểm đã qua");
+        }
+      }
       const fmt = ts=>new Date(ts).toLocaleString("vi-VN",{hour:"2-digit",minute:"2-digit",second:"2-digit",day:"2-digit",month:"2-digit",year:"numeric"});
-      const worked = ()=>({checkinTs:startTs,checkinTime:fmt(startTs),endTs,endTime:fmt(endTs),photo:"",checkinNote:"",endNote:""});
+      const worked = (s=startTs,e=endTs)=>({checkinTs:s,checkinTime:fmt(s),endTs:e,endTime:fmt(e),photo:"",checkinNote:"",endNote:""});
       const idle = ()=>({checkinTs:null,checkinTime:"",endTs:null,endTime:"",photo:"",checkinNote:"",endNote:""});
       const asHost = role === "host";
       const supportPerson = asHost ? other : currentUser;
@@ -4379,7 +4410,8 @@
         hostId:asHost ? currentUser.id : other.id, hostName:asHost ? currentUser.name : other.name,
         supportId:supportPerson ? supportPerson.id : "", supportName:supportPerson ? supportPerson.name : "Không có",
         shopeeLiveUrl:liveInput, shopeeLiveId:liveId, goal:"", status:"scheduled",
-        host:asHost ? worked() : idle(), support:asHost ? idle() : worked(),
+        host:asHost ? worked() : (other ? worked(oStartTs,oEndTs) : idle()),
+        support:asHost ? (other ? worked(oStartTs,oEndTs) : idle()) : worked(),
         report:null, createdById:currentUser.id, createdByName:currentUser.name, createdAt:nowText(),
         supplement:{status:"draft",requestedById:currentUser.id,requestedByName:currentUser.name,requestedRole:role === "host" ? "Host" : "Trợ live",requestedAt:nowText(),requestedTs:nowTs(),reason}
       };
